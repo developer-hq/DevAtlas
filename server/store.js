@@ -1,0 +1,1220 @@
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const seed = require('./seed');
+const { normalizeCliType, isValidCliType } = require('./cli/registry');
+
+const ROOT = path.resolve(__dirname, '..');
+const PROJECT_ROOT = process.env.DEVATLAS_PROJECT
+  ? path.resolve(process.env.DEVATLAS_PROJECT)
+  : ROOT;
+const DATA_DIR = process.env.DEVATLAS_DATA
+  ? path.resolve(process.env.DEVATLAS_DATA)
+  : path.join(ROOT, 'data');
+const LOG_DIR = path.join(DATA_DIR, 'logs');
+const CONTEXT_DIR = path.join(DATA_DIR, 'context');
+const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const IS_DEMO = PROJECT_ROOT === ROOT;
+
+let state = null;
+let saveTimer = null;
+
+const TASK_DEFAULT = {
+  why: '',
+  discussed: '',
+  steps: '',
+  progress: '',
+  blocker: '',
+  next: '',
+  percent: 0,
+};
+
+// ---------------- Agent 运行时间线（Gantt Roadmap） ----------------
+
+const MAX_TIMELINE_RUNS = 800;
+const TIMELINE_STATUSES = ['running', 'done', 'stopped', 'exited'];
+const TIMELINE_TRIGGERS = ['user', 'a2a', 'session'];
+
+// ---------------- 对话连线：上下文 / A2A 流控 ----------------
+
+// 每条流控连线最多只能触发 1 次，属于硬性产品约束，不可被配置覆盖。
+const FLOW_MAX_FIRES = 1;
+const FLOW_STATES = ['idle', 'armed', 'queued', 'transmitting', 'completed', 'blocked'];
+const FLOW_MODES = ['auto_exec', 'ask_human_only'];
+const LINK_STATUSES = ['draft', 'delivering', 'locked'];
+
+function normalizeIsoOrNull(value) {
+  return typeof value === 'string' && value.trim() ? value : null;
+}
+
+function normalizeFlowMeta(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  return {
+    a2aMessageId:
+      typeof value.a2aMessageId === 'string' && value.a2aMessageId ? value.a2aMessageId : null,
+    mode: FLOW_MODES.includes(value.mode) ? value.mode : null,
+    blockReason:
+      typeof value.blockReason === 'string' && value.blockReason ? value.blockReason : null,
+    awaitingHuman: Boolean(value.awaitingHuman),
+    sourceSummarySnippet:
+      typeof value.sourceSummarySnippet === 'string' && value.sourceSummarySnippet
+        ? value.sourceSummarySnippet
+        : null,
+  };
+}
+
+function normalizeFlowFireCount(value) {
+  const count = Number(value);
+  if (!Number.isFinite(count) || count <= 0) return 0;
+  return Math.min(FLOW_MAX_FIRES, Math.floor(count));
+}
+
+function makePromptToken(kind) {
+  const prefix = kind === 'flow' ? 'DevAtlas-A2A:F-' : 'DevAtlas-Ctx:L-';
+  return `${prefix}${crypto.randomBytes(4).toString('hex')}`;
+}
+
+// ---------------- Agent 运行时间线条目 ----------------
+
+function clampText(value, max) {
+  if (value == null) return '';
+  const text = typeof value === 'string' ? value : String(value);
+  return text.slice(0, max);
+}
+
+function normalizeTimelineRun(raw, fallback = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const convId = raw.convId != null ? String(raw.convId) : fallback.convId;
+  if (!convId) return null;
+  const startedAt =
+    normalizeIsoOrNull(raw.startedAt) ||
+    normalizeIsoOrNull(raw.createdAt) ||
+    new Date().toISOString();
+  const status = TIMELINE_STATUSES.includes(raw.status)
+    ? raw.status
+    : raw.endedAt
+      ? 'done'
+      : 'running';
+  return {
+    id: typeof raw.id === 'string' && raw.id ? raw.id : crypto.randomUUID(),
+    convId,
+    nodeId: raw.nodeId != null ? String(raw.nodeId) : String(fallback.nodeId || ''),
+    cliType: normalizeCliType(raw.cliType || fallback.cliType || 'claude'),
+    startedAt,
+    endedAt: normalizeIsoOrNull(raw.endedAt),
+    status,
+    trigger: TIMELINE_TRIGGERS.includes(raw.trigger) ? raw.trigger : 'user',
+    prompt: clampText(raw.prompt, 2000),
+    summary: clampText(raw.summary, 160),
+    result: clampText(raw.result, 6000),
+    a2aSourceTitle:
+      typeof raw.a2aSourceTitle === 'string' && raw.a2aSourceTitle.trim()
+        ? raw.a2aSourceTitle.trim().slice(0, 160)
+        : null,
+  };
+}
+
+// 时间线按 startedAt 升序存储（Gantt 自左向右），超限时保留最新的 800 条。
+function capTimelineRuns(runs) {
+  if (!Array.isArray(runs)) return [];
+  const sorted = runs
+    .slice()
+    .sort((a, b) => (Date.parse(a.startedAt) || 0) - (Date.parse(b.startedAt) || 0));
+  return sorted.length > MAX_TIMELINE_RUNS ? sorted.slice(-MAX_TIMELINE_RUNS) : sorted;
+}
+
+/**
+ * 载入 state 时修复时间线：
+ *  - 服务重启后不存在真正运行中的 PTY，所有 running / 未结束的记录安全收尾；
+ *  - 丢弃所属对话已被删除的孤儿记录；
+ *  - 上限 800 条，保留最新的。
+ */
+function normalizeTimelineRuns(rawList, convIndex) {
+  const source = Array.isArray(rawList) ? rawList : [];
+  const runs = [];
+  for (const raw of source) {
+    const run = normalizeTimelineRun(raw);
+    if (!run) continue;
+    const owner = convIndex.get(run.convId);
+    if (!owner) continue;
+    if (run.status === 'running' || !run.endedAt) {
+      run.status = 'stopped';
+      run.endedAt = run.endedAt || owner.conv.lastActiveAt || run.startedAt;
+    }
+    runs.push(run);
+  }
+  return capTimelineRuns(runs);
+}
+
+function normalize(raw) {
+  const base = seed(PROJECT_ROOT, { demo: IS_DEMO });
+  const next = raw && typeof raw === 'object' ? raw : base;
+  next.version = 1;
+  next.project = {
+    ...base.project,
+    ...(next.project || {}),
+  };
+  const rootStale = !next.project.root || !fs.existsSync(next.project.root);
+  if ((process.env.DEVATLAS_PROJECT || rootStale) && fs.existsSync(PROJECT_ROOT)) {
+    next.project.root = PROJECT_ROOT;
+  }
+  next.project.name = next.project.name || path.basename(next.project.root);
+  next.settings = { ...base.settings, ...(next.settings || {}) };
+  next.settings.defaultCli = normalizeCliType(next.settings.defaultCli);
+  for (const key of ['agyCli', 'agyModel', 'codexCli', 'codexModel', 'shellCli']) {
+    next.settings[key] = typeof next.settings[key] === 'string' ? next.settings[key] : '';
+  }
+  next.viewport = next.viewport && typeof next.viewport === 'object' ? next.viewport : null;
+  next.edges = Array.isArray(next.edges) ? next.edges : [];
+  next.todoGroups = Array.isArray(next.todoGroups)
+    ? next.todoGroups
+        .filter((group) => group && typeof group.title === 'string' && group.title.trim())
+        .map((group) => ({
+          id: group.id || crypto.randomUUID(),
+          title: String(group.title).replace(/\s+/g, ' ').trim().slice(0, 40),
+          createdAt: group.createdAt || new Date().toISOString(),
+        }))
+    : [];
+  if (!next.todoGroups.length) {
+    next.todoGroups.push({
+      id: crypto.randomUUID(),
+      title: '收件箱',
+      createdAt: new Date().toISOString(),
+    });
+  }
+  const groupIds = new Set(next.todoGroups.map((group) => group.id));
+  const fallbackGroup = next.todoGroups[0].id;
+  next.todos = Array.isArray(next.todos)
+    ? next.todos
+        .filter((todo) => todo && typeof todo.text === 'string' && todo.text.trim())
+        .map((todo) => ({
+          id: todo.id || crypto.randomUUID(),
+          text: String(todo.text).slice(0, 300),
+          done: Boolean(todo.done),
+          groupId: groupIds.has(todo.groupId) ? todo.groupId : fallbackGroup,
+          createdAt: todo.createdAt || new Date().toISOString(),
+        }))
+    : [];
+  next.nodes = Array.isArray(next.nodes) ? next.nodes : [];
+  next.nodes = next.nodes.map((node) => ({
+    ...node,
+    cwd: typeof node.cwd === 'string' ? node.cwd : '',
+    // 统一 workdoc 分隔符为 `/`：Windows 写入的反斜杠在 macOS 上会被当成文件名字符。
+    workdoc: typeof node.workdoc === 'string' ? node.workdoc.replace(/\\/g, '/') : '',
+    color: node.color || '#e8b45f',
+    taskCard: { ...TASK_DEFAULT, ...(node.taskCard || {}) },
+    conversations: Array.isArray(node.conversations) ? node.conversations : [],
+  }));
+  for (const node of next.nodes) {
+    for (const conv of node.conversations) {
+      if (!conv.id) conv.id = crypto.randomUUID();
+      conv.cliType = normalizeCliType(conv.cliType);
+      if (conv.cliType === 'claude') {
+        if (!conv.sessionId) conv.sessionId = crypto.randomUUID();
+      } else {
+        conv.sessionId = typeof conv.sessionId === 'string' ? conv.sessionId.trim() : '';
+      }
+      conv.startedBefore = Boolean(conv.startedBefore);
+      conv.firstPrompt = typeof conv.firstPrompt === 'string' ? conv.firstPrompt : '';
+      const generic = /^(新对话|未命名对话|对话\s*\d+|会话\s*\d+)$/i.test(String(conv.title || '').trim());
+      if (!['manual', 'pending', 'prompt', 'auto', 'task-card'].includes(conv.titleSource)) {
+        conv.titleSource = generic ? 'pending' : 'manual';
+      }
+      if (generic && conv.titleSource === 'manual') conv.titleSource = 'pending';
+      if (!conv.lastActiveAt) conv.lastActiveAt = conv.startedAt || null;
+      conv.summary = typeof conv.summary === 'string' ? conv.summary : '';
+      conv.summaryAt = conv.summaryAt || null;
+      conv.summaryState = ['summarizing', 'done', 'error'].includes(conv.summaryState)
+        ? conv.summaryState
+        : '';
+      conv.summaryError = typeof conv.summaryError === 'string' ? conv.summaryError : '';
+      conv.firstMessage = typeof conv.firstMessage === 'string' ? conv.firstMessage : '';
+      conv.firstMessageSource = ['transcript', 'prompt'].includes(conv.firstMessageSource)
+        ? conv.firstMessageSource
+        : '';
+      conv.firstMessageAt = conv.firstMessageAt || null;
+      conv.parentConvId =
+        typeof conv.parentConvId === 'string' && conv.parentConvId.trim()
+          ? conv.parentConvId.trim()
+          : null;
+      conv.windowMode = conv.windowMode === 'multi' ? 'multi' : 'single';
+      // No terminal survives a server restart.
+      if (['running', 'waiting', 'starting', 'stopping'].includes(conv.status)) {
+        conv.status = 'idle';
+      }
+      conv.status = conv.status || 'idle';
+      conv.startedAt = null;
+    }
+  }
+  const convIndex = new Map();
+  for (const node of next.nodes) {
+    for (const conv of node.conversations) convIndex.set(conv.id, { node, conv });
+  }
+  next.timelineRuns = normalizeTimelineRuns(next.timelineRuns, convIndex);
+  next.convLinks = Array.isArray(next.convLinks)
+    ? next.convLinks
+        .filter(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            item.sourceConvId !== undefined &&
+            item.sourceConvId !== null &&
+            item.targetConvId !== undefined &&
+            item.targetConvId !== null &&
+            String(item.sourceConvId) !== String(item.targetConvId)
+        )
+        .map((item) => {
+          const kind = item.kind === 'flow' ? 'flow' : 'context';
+          const flowMeta = normalizeFlowMeta(item.flowMeta);
+          let flowState = FLOW_STATES.includes(item.flowState) ? item.flowState : 'idle';
+          const flowFireCount = normalizeFlowFireCount(item.flowFireCount);
+          // 服务重启后没有投递中的会话存活：流控连线安全回收，
+          // 上下文连线仍保持原有「delivering -> draft」恢复语义。
+          if (kind === 'flow' && (flowState === 'transmitting' || flowState === 'queued')) {
+            flowState = flowFireCount < FLOW_MAX_FIRES ? 'armed' : 'completed';
+          }
+          let status = LINK_STATUSES.includes(item.status) ? item.status : 'draft';
+          if (kind === 'context' && status === 'delivering') status = 'draft';
+          if (kind === 'flow') {
+            if (flowState === 'completed') status = 'locked';
+            else if (flowState === 'armed') status = 'delivering';
+            else if (flowState === 'idle' && status === 'delivering') status = 'draft';
+          }
+          return {
+            id: item.id || crypto.randomUUID(),
+            kind,
+            sourceConvId: String(item.sourceConvId),
+            targetConvId: String(item.targetConvId),
+            direction: item.direction === 'return' ? 'return' : 'forward', // 'forward' | 'return'
+            prompt: typeof item.prompt === 'string' ? item.prompt : '',
+            workspaceId:
+              typeof item.workspaceId === 'string' && item.workspaceId ? item.workspaceId : null,
+            promptToken: item.promptToken || makePromptToken(kind),
+            status,
+            createdAt: item.createdAt || new Date().toISOString(),
+            deliveredAt: item.deliveredAt || null,
+            verifiedAt: item.verifiedAt || null,
+            flowState,
+            flowFireCount,
+            flowMaxFires: FLOW_MAX_FIRES,
+            flowTriggeredAt: normalizeIsoOrNull(item.flowTriggeredAt),
+            flowDeliveredAt: normalizeIsoOrNull(item.flowDeliveredAt),
+            flowCompletedAt: normalizeIsoOrNull(item.flowCompletedAt),
+            flowMeta,
+          };
+        })
+    : [];
+  const rawCanvas =
+    next.multiCanvas && typeof next.multiCanvas === 'object' && !Array.isArray(next.multiCanvas)
+      ? next.multiCanvas
+      : {};
+  const sanitizeCanvasNodes = (source) => {
+    const nodes = {};
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return nodes;
+    for (const [convId, box] of Object.entries(source)) {
+      if (!convId || !box || typeof box !== 'object' || Array.isArray(box)) continue;
+      const entry = {};
+      for (const key of ['x', 'y', 'width', 'height']) {
+        const value = Number(box[key]);
+        if (Number.isFinite(value)) entry[key] = value;
+      }
+      nodes[convId] = entry;
+    }
+    return nodes;
+  };
+  const rawWorkspaces =
+    rawCanvas.workspaces &&
+    typeof rawCanvas.workspaces === 'object' &&
+    !Array.isArray(rawCanvas.workspaces)
+      ? rawCanvas.workspaces
+      : {};
+  const workspaces = {};
+  for (const [workspaceId, workspace] of Object.entries(rawWorkspaces)) {
+    const id = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+    if (!id) continue;
+    workspaces[id] = {
+      nodes: sanitizeCanvasNodes(workspace && workspace.nodes),
+    };
+  }
+  // 旧格式的全局 nodes 仅保留原值，不归属到任何具体对话。
+  next.multiCanvas = {
+    ...rawCanvas,
+    workspaces,
+    nodes: sanitizeCanvasNodes(rawCanvas.nodes),
+  };
+  return next;
+}
+
+function init() {
+  fs.mkdirSync(LOG_DIR, { recursive: true });
+  if (fs.existsSync(STATE_FILE)) {
+    try {
+      state = normalize(JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')));
+    } catch (error) {
+      const broken = `${STATE_FILE}.broken-${Date.now()}`;
+      try {
+        fs.copyFileSync(STATE_FILE, broken);
+      } catch {}
+      console.error('[store] state.json 解析失败，已备份并重新生成:', broken, error.message);
+      state = normalize(seed(PROJECT_ROOT, { demo: IS_DEMO }));
+    }
+  } else {
+    state = normalize(seed(PROJECT_ROOT, { demo: IS_DEMO }));
+  }
+  saveNow();
+}
+
+function get() {
+  if (!state) init();
+  return state;
+}
+
+function saveNow() {
+  if (!state) return;
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmp = `${STATE_FILE}.${process.pid}.tmp`;
+  const payload = JSON.stringify(state, null, 2);
+  fs.writeFileSync(tmp, payload, 'utf8');
+  try {
+    fs.renameSync(tmp, STATE_FILE);
+  } catch (error) {
+    fs.writeFileSync(STATE_FILE, payload, 'utf8');
+    try {
+      fs.unlinkSync(tmp);
+    } catch {}
+  }
+}
+
+function saveSoon() {
+  if (saveTimer) return;
+  saveTimer = setTimeout(() => {
+    saveTimer = null;
+    try {
+      saveNow();
+    } catch (error) {
+      console.error('[store] save failed:', error.message);
+    }
+  }, 300);
+}
+
+function findNode(nodeId) {
+  return get().nodes.find((node) => node.id === nodeId) || null;
+}
+
+function findConversation(convId) {
+  for (const node of get().nodes) {
+    const conv = node.conversations.find((item) => item.id === convId);
+    if (conv) return { node, conv };
+  }
+  return null;
+}
+
+function makeConversation(title, index = 1, extra = {}) {
+  const explicit = String(title || '').trim();
+  const cliType = normalizeCliType(
+    extra.cliType || (state && state.settings && state.settings.defaultCli) || 'claude'
+  );
+  const parentConvId =
+    typeof extra.parentConvId === 'string' && extra.parentConvId.trim()
+      ? extra.parentConvId.trim()
+      : null;
+  return {
+    id: crypto.randomUUID(),
+    title: explicit || '新对话',
+    titleSource: explicit ? 'manual' : 'pending',
+    parentConvId,
+    windowMode: extra.windowMode === 'multi' ? 'multi' : 'single',
+    cliType,
+    firstPrompt: '',
+    autoTitleAt: null,
+    sessionId: cliType === 'claude' ? crypto.randomUUID() : '',
+    status: 'idle',
+    startedBefore: false,
+    lastExitCode: null,
+    createdAt: new Date().toISOString(),
+    lastActiveAt: null,
+    startedAt: null,
+    summary: '',
+    summaryAt: null,
+    summaryState: '',
+    summaryError: '',
+    firstMessage: '',
+    firstMessageSource: '',
+    firstMessageAt: null,
+  };
+}
+
+function conversationTitle(node, index = 1) {
+  const card = node.taskCard || {};
+  const clean = (value) =>
+    String(value || '')
+      .replace(/^(下一步|当前下一步)[:：\s]*/i, '')
+      .replace(/\s+/g, ' ')
+      .replace(/[。；;，,、\s]+$/g, '')
+      .trim();
+  const base = clean(card.next) || clean(card.why) || clean(card.discussed);
+  const clause = base.split(/[，,。；;]/)[0].trim();
+  const chosen = clause.length >= 6 ? clause : base;
+  const fallback = `${node.title || '任务组'} · 会话 ${index}`;
+  let title = chosen ? Array.from(chosen).slice(0, 22).join('') : fallback;
+  const used = new Set((node.conversations || []).map((conv) => conv.title));
+  if (used.has(title)) {
+    let n = 2;
+    while (used.has(`${title} · ${n}`)) n += 1;
+    title = `${title} · ${n}`;
+  }
+  return title;
+}
+
+function addNode({
+  x = 0,
+  y = 0,
+  title = '新任务组',
+  subtitle,
+  color,
+  cwd = '',
+  taskCard = null,
+  conversations = [],
+} = {}) {
+  const palette = ['#e8b45f', '#6fcf97', '#e07a8b', '#6aa9f0', '#b79bf0', '#8b9bb4'];
+  const node = {
+    id: crypto.randomUUID(),
+    title,
+    subtitle: subtitle || 'NEW GROUP',
+    color: color || palette[get().nodes.length % palette.length],
+    x: Math.round(x),
+    y: Math.round(y),
+    cwd: cwd || '',
+    workdoc: '',
+    taskCard: { ...TASK_DEFAULT, ...(taskCard || {}) },
+    createdAt: new Date().toISOString(),
+    conversations: [],
+  };
+  const percent = Number(node.taskCard.percent);
+  node.taskCard.percent = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+  for (const item of conversations) {
+    node.conversations.push(
+      makeConversation(typeof item === 'string' ? item : item?.title, node.conversations.length + 1, {
+        cliType: item && typeof item === 'object' ? item.cliType : undefined,
+      })
+    );
+  }
+  get().nodes.push(node);
+  saveSoon();
+  return node;
+}
+
+function duplicateNode(nodeId, { dx = 44, dy = 44 } = {}) {
+  const source = findNode(nodeId);
+  if (!source) return null;
+  return addNode({
+    x: Number(source.x || 0) + dx,
+    y: Number(source.y || 0) + dy,
+    title: `${source.title} 副本`,
+    subtitle: source.subtitle,
+    color: source.color,
+    cwd: source.cwd,
+    taskCard: { ...source.taskCard },
+    conversations: source.conversations.map((conv) => ({ title: conv.title, cliType: conv.cliType })),
+  });
+}
+
+function updateNode(nodeId, patch) {
+  const node = findNode(nodeId);
+  if (!node) return null;
+  const allowed = ['title', 'subtitle', 'color', 'cwd', 'x', 'y'];
+  for (const key of allowed) {
+    if (patch[key] !== undefined) node[key] = patch[key];
+  }
+  if (patch.taskCard && typeof patch.taskCard === 'object') {
+    node.taskCard = { ...node.taskCard, ...patch.taskCard };
+    const percent = Number(node.taskCard.percent);
+    node.taskCard.percent = Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : 0;
+  }
+  saveSoon();
+  return node;
+}
+
+function deleteNode(nodeId) {
+  const current = get();
+  const node = findNode(nodeId);
+  if (!node) return null;
+  const conversations = [...node.conversations];
+  current.nodes = current.nodes.filter((item) => item.id !== nodeId);
+  current.edges = current.edges.filter(
+    (edge) => edge.source !== nodeId && edge.target !== nodeId
+  );
+  const removedConvIds = new Set(conversations.map((conv) => conv.id));
+  current.timelineRuns = (current.timelineRuns || []).filter(
+    (run) => run.nodeId !== nodeId && !removedConvIds.has(run.convId)
+  );
+  for (const conv of conversations) removeConvLinksForConv(conv.id);
+  if (current.multiCanvas && current.multiCanvas.workspaces) {
+    for (const conv of conversations) delete current.multiCanvas.workspaces[conv.id];
+  }
+  saveSoon();
+  return { node, conversations };
+}
+
+function addConversation(nodeId, title, extra = {}) {
+  const node = findNode(nodeId);
+  if (!node) return null;
+  const index = node.conversations.length + 1;
+  const conv = makeConversation(title, index, extra);
+  node.conversations.push(conv);
+  saveSoon();
+  return conv;
+}
+
+function updateConversation(convId, patch) {
+  const found = findConversation(convId);
+  if (!found) return null;
+  const { conv } = found;
+  const allowed = [
+    'title',
+    'titleSource',
+    'firstPrompt',
+    'autoTitleAt',
+    'status',
+    'startedBefore',
+    'lastExitCode',
+    'lastActiveAt',
+    'startedAt',
+    'summary',
+    'summaryAt',
+    'summaryState',
+    'summaryError',
+    'firstMessage',
+    'firstMessageSource',
+    'firstMessageAt',
+    'windowMode',
+    'sessionId',
+  ];
+  for (const key of allowed) {
+    if (patch[key] !== undefined) {
+      if (key === 'sessionId') {
+        conv.sessionId = typeof patch.sessionId === 'string' ? patch.sessionId.trim() : '';
+      } else {
+        conv[key] = key === 'windowMode' && patch[key] !== 'multi' ? 'single' : patch[key];
+      }
+    }
+  }
+  if (patch.cliType !== undefined && isValidCliType(patch.cliType)) {
+    const nextCli = normalizeCliType(patch.cliType);
+    if (!conv.startedBefore) {
+      const changed = conv.cliType !== nextCli;
+      conv.cliType = nextCli;
+      if (changed) conv.sessionId = nextCli === 'claude' ? crypto.randomUUID() : '';
+    }
+  }
+  saveSoon();
+  return conv;
+}
+
+function deleteConversation(convId) {
+  const current = get();
+  const found = findConversation(convId);
+  if (!found) return null;
+  const { node, conv } = found;
+  const removedIds = [];
+  const queue = [conv];
+  const seen = new Set();
+  while (queue.length) {
+    const item = queue.shift();
+    if (!item || !item.id || seen.has(item.id)) continue;
+    seen.add(item.id);
+    removedIds.push(item.id);
+    for (const scan of current.nodes) {
+      for (const other of scan.conversations) {
+        if (other && other.parentConvId === item.id) queue.push(other);
+      }
+    }
+  }
+  const idSet = new Set(removedIds);
+  for (const scan of current.nodes) {
+    scan.conversations = scan.conversations.filter((item) => !idSet.has(item.id));
+  }
+  current.timelineRuns = (current.timelineRuns || []).filter((run) => !idSet.has(run.convId));
+  for (const id of removedIds) removeConvLinksForConv(id);
+  if (current.multiCanvas && current.multiCanvas.workspaces) {
+    for (const id of removedIds) delete current.multiCanvas.workspaces[id];
+  }
+  saveSoon();
+  return { node, conv, removedIds };
+}
+
+function todoGroup(groupId) {
+  return get().todoGroups.find((group) => group.id === groupId) || null;
+}
+
+function addTodoGroup(title) {
+  const value = String(title || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+  if (!value) return null;
+  const group = {
+    id: crypto.randomUUID(),
+    title: value,
+    createdAt: new Date().toISOString(),
+  };
+  get().todoGroups.push(group);
+  saveSoon();
+  return group;
+}
+
+function updateTodoGroup(groupId, patch = {}) {
+  const group = todoGroup(groupId);
+  if (!group) return null;
+  if (patch.title !== undefined) {
+    const value = String(patch.title).replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!value) return null;
+    group.title = value;
+  }
+  saveSoon();
+  return group;
+}
+
+function deleteTodoGroup(groupId) {
+  const group = todoGroup(groupId);
+  if (!group) return null;
+  get().todoGroups = get().todoGroups.filter((item) => item.id !== groupId);
+  get().todos = get().todos.filter((todo) => todo.groupId !== groupId);
+  let fallback = get().todoGroups[0];
+  if (!fallback) {
+    fallback = {
+      id: crypto.randomUUID(),
+      title: '收件箱',
+      createdAt: new Date().toISOString(),
+    };
+    get().todoGroups.push(fallback);
+  }
+  for (const todo of get().todos) {
+    if (!todoGroup(todo.groupId)) todo.groupId = fallback.id;
+  }
+  saveSoon();
+  return { group, fallback };
+}
+
+function addTodo(text, groupId) {
+  const value = String(text || '').replace(/\s+/g, ' ').trim().slice(0, 300);
+  if (!value) return null;
+  const fallback = get().todoGroups[0];
+  const target = todoGroup(groupId) || fallback;
+  if (!target) return null;
+  const todo = {
+    id: crypto.randomUUID(),
+    text: value,
+    done: false,
+    groupId: target.id,
+    createdAt: new Date().toISOString(),
+  };
+  get().todos.push(todo);
+  saveSoon();
+  return todo;
+}
+
+function updateTodo(todoId, patch = {}) {
+  const todo = get().todos.find((item) => item.id === todoId);
+  if (!todo) return null;
+  if (patch.text !== undefined) {
+    const value = String(patch.text).replace(/\s+/g, ' ').trim().slice(0, 300);
+    if (!value) return null;
+    todo.text = value;
+  }
+  if (patch.done !== undefined) todo.done = Boolean(patch.done);
+  if (patch.groupId !== undefined) {
+    const target = todoGroup(patch.groupId);
+    if (target) todo.groupId = target.id;
+  }
+  saveSoon();
+  return todo;
+}
+
+function deleteTodo(todoId) {
+  const list = get().todos;
+  const index = list.findIndex((item) => item.id === todoId);
+  if (index < 0) return null;
+  const [todo] = list.splice(index, 1);
+  saveSoon();
+  return todo;
+}
+
+function setGroupOrder(groupId, ordered) {
+  const current = get().todos;
+  const positions = [];
+  current.forEach((todo, index) => {
+    if (todo.groupId === groupId) positions.push(index);
+  });
+  if (!positions.length) return;
+  const rest = new Set(ordered.map((todo) => todo.id));
+  const remaining = current.filter(
+    (todo) => todo.groupId === groupId && !rest.has(todo.id)
+  );
+  const finalList = [...ordered, ...remaining];
+  positions.forEach((position, idx) => {
+    if (finalList[idx]) current[position] = finalList[idx];
+  });
+}
+
+function reorderTodos(ids, groupId) {
+  if (!Array.isArray(ids)) return get().todos;
+  const current = get().todos;
+  const byId = new Map(current.map((todo) => [todo.id, todo]));
+  const ordered = [];
+  for (const id of ids) {
+    const todo = byId.get(id);
+    if (todo && (!groupId || todo.groupId === groupId)) ordered.push(todo);
+  }
+  if (!ordered.length) return current;
+  if (groupId) {
+    setGroupOrder(groupId, ordered);
+  } else {
+    const rest = new Set(ordered.map((todo) => todo.id));
+    get().todos = [...ordered, ...current.filter((todo) => !rest.has(todo.id))];
+  }
+  saveSoon();
+  return get().todos;
+}
+
+function moveTodo(todoId, groupId, beforeId) {
+  const todo = get().todos.find((item) => item.id === todoId);
+  const target = todoGroup(groupId);
+  if (!todo || !target) return null;
+  todo.groupId = target.id;
+  const groupTodos = get().todos.filter(
+    (item) => item.groupId === target.id && item.id !== todo.id
+  );
+  let index = groupTodos.length;
+  if (beforeId) {
+    const found = groupTodos.findIndex((item) => item.id === beforeId);
+    if (found >= 0) index = found;
+  }
+  groupTodos.splice(index, 0, todo);
+  setGroupOrder(target.id, groupTodos);
+  saveSoon();
+  return todo;
+}
+
+function clearDoneTodos(groupId) {
+  get().todos = get().todos.filter(
+    (todo) => !todo.done || (groupId && todo.groupId !== groupId)
+  );
+  saveSoon();
+  return get().todos;
+}
+
+function setEdges(edges) {  if (!Array.isArray(edges)) return get().edges;
+  const nodeIds = new Set(get().nodes.map((node) => node.id));
+  const seen = new Set();
+  get().edges = edges
+    .filter((edge) => edge && nodeIds.has(edge.source) && nodeIds.has(edge.target))
+    .filter((edge) => edge.source !== edge.target)
+    .filter((edge) => {
+      const key = `${edge.source}->${edge.target}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    })
+    .map((edge) => ({
+      id: edge.id || `e-${crypto.randomUUID()}`,
+      source: edge.source,
+      target: edge.target,
+    }));
+  saveSoon();
+  return get().edges;
+}
+
+function setViewport(viewport) {
+  if (!viewport) return;
+  const x = Number(viewport.x);
+  const y = Number(viewport.y);
+  const zoom = Number(viewport.zoom);
+  if (![x, y, zoom].every(Number.isFinite)) return;
+  get().viewport = { x, y, zoom };
+  saveSoon();
+}
+
+function setSettings(patch) {
+  if (!patch || typeof patch !== 'object') return get().settings;
+  const settings = get().settings;
+  if (typeof patch.model === 'string') settings.model = patch.model.trim();
+  if (typeof patch.claudeCli === 'string') settings.claudeCli = patch.claudeCli.trim();
+  if (isValidCliType(patch.defaultCli)) settings.defaultCli = normalizeCliType(patch.defaultCli);
+  for (const key of ['agyCli', 'agyModel', 'codexCli', 'codexModel', 'shellCli']) {
+    if (typeof patch[key] === 'string') settings[key] = patch[key].trim();
+  }
+  if (typeof patch.autoTrust === 'boolean') settings.autoTrust = patch.autoTrust;
+  if (typeof patch.skipPermissions === 'boolean') settings.skipPermissions = patch.skipPermissions;
+  if (
+    typeof patch.permissionMode === 'string' &&
+    ['default', 'acceptEdits', 'auto', 'plan', 'dontAsk', 'bypassPermissions'].includes(
+      patch.permissionMode
+    )
+  ) {
+    settings.permissionMode = patch.permissionMode;
+  }
+  if (patch.projectRoot && typeof patch.projectRoot === 'string') {
+    const nextRoot = path.resolve(patch.projectRoot);
+    get().project.root = nextRoot;
+    get().project.name = path.basename(nextRoot);
+  }
+  saveSoon();
+  return settings;
+}
+
+function claimedSessionIds(cliType, excludeConvId = '') {
+  const target = normalizeCliType(cliType);
+  const claimed = new Set();
+  for (const node of get().nodes) {
+    for (const conv of node.conversations || []) {
+      if (!conv) continue;
+      const sessionId = typeof conv.sessionId === 'string' ? conv.sessionId.trim() : '';
+      if (!sessionId) continue;
+      if (excludeConvId && conv.id === excludeConvId) continue;
+      if (normalizeCliType(conv.cliType) === target) claimed.add(sessionId);
+    }
+  }
+  return claimed;
+}
+
+// ---------------- 对话连线（多对话复杂窗口） ----------------
+
+function listConvLinks() {
+  return get().convLinks || [];
+}
+
+function findConvLink(id) {
+  return listConvLinks().find((link) => link.id === id) || null;
+}
+
+function addConvLink({
+  sourceConvId,
+  targetConvId,
+  prompt = '',
+  direction,
+  workspaceId,
+  kind = 'context',
+} = {}) {
+  const source = String(sourceConvId || '');
+  const target = String(targetConvId || '');
+  if (!source || !target || source === target) return null;
+  const linkKind = kind === 'flow' ? 'flow' : 'context';
+  const links = listConvLinks();
+  const workspace =
+    typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : null;
+  let resolved = ['forward', 'return'].includes(direction) ? direction : '';
+  if (!resolved) {
+    const reverse = links.find(
+      (link) => link.sourceConvId === target && link.targetConvId === source
+    );
+    resolved = reverse ? 'return' : 'forward';
+  }
+  const existing = links.find(
+    (link) =>
+      link.sourceConvId === source &&
+      link.targetConvId === target &&
+      (link.kind || 'context') === linkKind &&
+      (linkKind === 'flow' ? link.flowState === 'idle' : link.status === 'draft')
+  );
+  if (existing) {
+    if (typeof prompt === 'string' && prompt) existing.prompt = prompt;
+    if (workspace) existing.workspaceId = workspace;
+    saveSoon();
+    return existing;
+  }
+  const link = {
+    id: crypto.randomUUID(),
+    kind: linkKind,
+    sourceConvId: source,
+    targetConvId: target,
+    direction: resolved,
+    prompt: typeof prompt === 'string' ? prompt : '',
+    workspaceId: workspace,
+    promptToken: makePromptToken(linkKind),
+    status: 'draft',
+    createdAt: new Date().toISOString(),
+    deliveredAt: null,
+    verifiedAt: null,
+    flowState: 'idle',
+    flowFireCount: 0,
+    flowMaxFires: FLOW_MAX_FIRES,
+    flowTriggeredAt: null,
+    flowDeliveredAt: null,
+    flowCompletedAt: null,
+    flowMeta: null,
+  };
+  get().convLinks.push(link);
+  saveSoon();
+  return link;
+}
+
+function updateConvLink(id, patch = {}) {
+  const link = findConvLink(id);
+  if (!link) return null;
+  if (patch.kind !== undefined) {
+    const nextKind = patch.kind === 'flow' ? 'flow' : 'context';
+    if (nextKind !== (link.kind || 'context')) {
+      link.kind = nextKind;
+      link.promptToken = makePromptToken(nextKind);
+      if (nextKind === 'flow') {
+        link.flowState = 'idle';
+        link.flowFireCount = 0;
+        link.flowMaxFires = FLOW_MAX_FIRES;
+        link.flowTriggeredAt = null;
+        link.flowDeliveredAt = null;
+        link.flowCompletedAt = null;
+        link.flowMeta = null;
+        link.status = 'draft';
+        link.deliveredAt = null;
+        link.verifiedAt = null;
+      }
+    }
+  }
+  if (patch.prompt !== undefined) {
+    link.prompt = typeof patch.prompt === 'string' ? patch.prompt : '';
+  }
+  if (patch.promptToken !== undefined) {
+    const token = typeof patch.promptToken === 'string' ? patch.promptToken.trim() : '';
+    if (token) link.promptToken = token;
+  }
+  if (patch.status !== undefined && LINK_STATUSES.includes(patch.status)) {
+    link.status = patch.status;
+  }
+  if (patch.deliveredAt !== undefined) link.deliveredAt = patch.deliveredAt || null;
+  if (patch.verifiedAt !== undefined) link.verifiedAt = patch.verifiedAt || null;
+  if (patch.flowState !== undefined && FLOW_STATES.includes(patch.flowState)) {
+    link.flowState = patch.flowState;
+  }
+  if (patch.flowFireCount !== undefined) {
+    const max = Number(link.flowMaxFires) || FLOW_MAX_FIRES;
+    const count = Number(patch.flowFireCount);
+    link.flowFireCount = Number.isFinite(count)
+      ? Math.max(0, Math.min(max, Math.floor(count)))
+      : 0;
+  }
+  link.flowMaxFires = FLOW_MAX_FIRES;
+  if (patch.flowTriggeredAt !== undefined) {
+    link.flowTriggeredAt = normalizeIsoOrNull(patch.flowTriggeredAt);
+  }
+  if (patch.flowDeliveredAt !== undefined) {
+    link.flowDeliveredAt = normalizeIsoOrNull(patch.flowDeliveredAt);
+  }
+  if (patch.flowCompletedAt !== undefined) {
+    link.flowCompletedAt = normalizeIsoOrNull(patch.flowCompletedAt);
+  }
+  if (patch.flowMeta !== undefined) {
+    link.flowMeta = normalizeFlowMeta(patch.flowMeta);
+  }
+  saveSoon();
+  return link;
+}
+
+function deleteConvLink(id) {
+  const links = get().convLinks;
+  const index = links.findIndex((link) => link.id === id);
+  if (index < 0) return null;
+  const [link] = links.splice(index, 1);
+  saveSoon();
+  return link;
+}
+
+function removeConvLinksForConv(convId) {
+  const current = get();
+  const id = String(convId || '');
+  if (!id) return 0;
+  const before = current.convLinks || [];
+  const after = before.filter(
+    (link) => link.sourceConvId !== id && link.targetConvId !== id
+  );
+  current.convLinks = after;
+  if (
+    current.multiCanvas &&
+    current.multiCanvas.nodes &&
+    Object.prototype.hasOwnProperty.call(current.multiCanvas.nodes, id)
+  ) {
+    delete current.multiCanvas.nodes[id];
+  }
+  if (current.multiCanvas && current.multiCanvas.workspaces) {
+    for (const workspace of Object.values(current.multiCanvas.workspaces)) {
+      if (
+        workspace &&
+        workspace.nodes &&
+        typeof workspace.nodes === 'object' &&
+        Object.prototype.hasOwnProperty.call(workspace.nodes, id)
+      ) {
+        delete workspace.nodes[id];
+      }
+    }
+  }
+  saveSoon();
+  return before.length - after.length;
+}
+
+function getMultiCanvas(workspaceId) {
+  const canvas = get().multiCanvas;
+  if (!workspaceId) return canvas;
+  const id = String(workspaceId);
+  const workspaces =
+    canvas && canvas.workspaces && typeof canvas.workspaces === 'object'
+      ? canvas.workspaces
+      : null;
+  return (workspaces && workspaces[id]) || { nodes: {} };
+}
+
+function patchMultiCanvas(nodesPatch, workspaceId) {
+  const current = get();
+  const id =
+    typeof workspaceId === 'string' && workspaceId.trim() ? workspaceId.trim() : 'default';
+  if (
+    !current.multiCanvas ||
+    typeof current.multiCanvas !== 'object' ||
+    Array.isArray(current.multiCanvas)
+  ) {
+    current.multiCanvas = { nodes: {}, workspaces: {} };
+  }
+  if (
+    !current.multiCanvas.workspaces ||
+    typeof current.multiCanvas.workspaces !== 'object' ||
+    Array.isArray(current.multiCanvas.workspaces)
+  ) {
+    current.multiCanvas.workspaces = {};
+  }
+  const existing = current.multiCanvas.workspaces[id];
+  const workspace =
+    existing && typeof existing === 'object' && !Array.isArray(existing)
+      ? existing
+      : { nodes: {} };
+  if (
+    !workspace.nodes ||
+    typeof workspace.nodes !== 'object' ||
+    Array.isArray(workspace.nodes)
+  ) {
+    workspace.nodes = {};
+  }
+  current.multiCanvas.workspaces[id] = workspace;
+  if (!nodesPatch || typeof nodesPatch !== 'object' || Array.isArray(nodesPatch)) {
+    saveSoon();
+    return workspace;
+  }
+  for (const [convId, box] of Object.entries(nodesPatch)) {
+    if (!convId) continue;
+    if (box === null) {
+      delete workspace.nodes[convId];
+      continue;
+    }
+    if (typeof box !== 'object' || Array.isArray(box)) continue;
+    const merged = { ...(workspace.nodes[convId] || {}) };
+    for (const key of ['x', 'y', 'width', 'height']) {
+      if (box[key] === undefined) continue;
+      const value = Number(box[key]);
+      if (Number.isFinite(value)) merged[key] = value;
+    }
+    workspace.nodes[convId] = merged;
+  }
+  saveSoon();
+  return workspace;
+}
+
+// ---------------- Agent 运行时间线 CRUD ----------------
+
+function listTimelineRuns() {
+  return get().timelineRuns || [];
+}
+
+function findTimelineRun(id) {
+  const value = String(id == null ? '' : id);
+  if (!value) return null;
+  return listTimelineRuns().find((run) => run.id === value) || null;
+}
+
+function addTimelineRun(runData = {}) {
+  const current = get();
+  if (!Array.isArray(current.timelineRuns)) current.timelineRuns = [];
+  const run = normalizeTimelineRun(runData);
+  if (!run) return null;
+  current.timelineRuns.push(run);
+  current.timelineRuns = capTimelineRuns(current.timelineRuns);
+  saveSoon();
+  return findTimelineRun(run.id);
+}
+
+function updateTimelineRun(id, patch = {}) {
+  const run = findTimelineRun(id);
+  if (!run) return null;
+  if (patch.endedAt !== undefined) run.endedAt = normalizeIsoOrNull(patch.endedAt);
+  if (patch.status !== undefined && TIMELINE_STATUSES.includes(patch.status)) {
+    run.status = patch.status;
+  }
+  if (patch.prompt !== undefined) run.prompt = clampText(patch.prompt, 2000);
+  if (patch.summary !== undefined) run.summary = clampText(patch.summary, 160);
+  if (patch.result !== undefined) run.result = clampText(patch.result, 6000);
+  if (patch.trigger !== undefined && TIMELINE_TRIGGERS.includes(patch.trigger)) {
+    run.trigger = patch.trigger;
+  }
+  if (patch.a2aSourceTitle !== undefined) {
+    run.a2aSourceTitle =
+      typeof patch.a2aSourceTitle === 'string' && patch.a2aSourceTitle.trim()
+        ? patch.a2aSourceTitle.trim().slice(0, 160)
+        : null;
+  }
+  saveSoon();
+  return run;
+}
+
+function removeTimelineRunsForConv(convId) {
+  const value = String(convId == null ? '' : convId);
+  if (!value) return 0;
+  const current = get();
+  const before = Array.isArray(current.timelineRuns) ? current.timelineRuns : [];
+  const after = before.filter((run) => run.convId !== value);
+  current.timelineRuns = after;
+  saveSoon();
+  return before.length - after.length;
+}
+
+module.exports = {
+  MAX_TIMELINE_RUNS,
+  ROOT,
+  PROJECT_ROOT,
+  DATA_DIR,
+  LOG_DIR,
+  CONTEXT_DIR,
+  STATE_FILE,
+  init,
+  get,
+  saveNow,
+  saveSoon,
+  findNode,
+  findConversation,
+  addNode,
+  duplicateNode,
+  updateNode,
+  deleteNode,
+  addConversation,
+  updateConversation,
+  deleteConversation,
+  addTodo,
+  addTodoGroup,
+  updateTodoGroup,
+  deleteTodoGroup,
+  updateTodo,
+  deleteTodo,
+  moveTodo,
+  reorderTodos,
+  clearDoneTodos,
+  setEdges,
+  setViewport,
+  setSettings,
+  claimedSessionIds,
+  listConvLinks,
+  findConvLink,
+  addConvLink,
+  updateConvLink,
+  deleteConvLink,
+  removeConvLinksForConv,
+  getMultiCanvas,
+  patchMultiCanvas,
+  listTimelineRuns,
+  findTimelineRun,
+  addTimelineRun,
+  updateTimelineRun,
+  removeTimelineRunsForConv,
+};

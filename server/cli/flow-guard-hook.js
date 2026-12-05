@@ -1,0 +1,194 @@
+#!/usr/bin/env node
+'use strict';
+
+/**
+ * DevAtlas A2A 流控 Hook 安全护栏（Claude Code `PreToolUse`，零外部依赖）。
+ *
+ * 规则 1（DevAtlas 内始终生效）：禁止 Agent 通过 Bash 直接调用
+ *   DevAtlas 的流控 / 连线 / 终端输入 API，防止自我递归触发。
+ * 规则 2（动态流控守卫）：当目标会话处于 ask_human_only 状态时，
+ *   禁止写文件 / 执行命令，只允许只读查看共享工作目录并向人类提问。
+ *
+ * 安全约束：
+ *  - 未配置 DEVATLAS_SERVER / DEVATLAS_CONV_ID 时立即 exit 0（DevAtlas 之外零影响）。
+ *  - 任何网络错误 / 超时都被吞掉，永远不阻塞宿主 CLI。
+ */
+
+const STDIN_TIMEOUT_MS = 500;
+const REQUEST_TIMEOUT_MS = 1200;
+
+const MUTATING_TOOLS = new Set([
+  'write',
+  'edit',
+  'multiedit',
+  'notebookedit',
+  'bash',
+  'todowrite',
+]);
+
+// 各宿主里代表「执行 shell 命令」的工具名（Claude Code 固定为 Bash）。
+const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'exec', 'runcommand', 'runshell']);
+
+const ASK_HUMAN_DENY_REASON =
+  'DevAtlas A2A Hook 严格限制：上游流控连线未告诉如何使用上游结果。当前处于只读思考模式，你可以用 Read/Glob/Grep 查看共享工作目录中的上游资源，思考后必须向人类提问，禁止擅自修改文件或执行命令。';
+
+const SELF_TRIGGER_DENY_REASON =
+  'DevAtlas A2A Hook 安全拦截：禁止 Agent 直接调用 DevAtlas 流控或终端输入接口，防止死循环与无限递归。';
+
+// 匹配 DevAtlas 流控 / 连线 / 终端输入接口，以及 `devatlas ... flow ...` 命令。
+const SELF_TRIGGER_RE =
+  /\/api\/flow|\/api\/conv-links|\/api\/conversations\/[^/\s"'`]+\/input|devatlas.*flow/i;
+
+function parseFlags(argv) {
+  const flags = {};
+  for (let i = 2; i < argv.length; i += 1) {
+    const arg = String(argv[i] == null ? '' : argv[i]);
+    if (arg === '--cli' || arg === '--conv') {
+      const key = arg.slice(2);
+      flags[key] = argv[i + 1] == null ? '' : String(argv[i + 1]);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith('--cli=')) {
+      flags.cli = arg.slice('--cli='.length);
+      continue;
+    }
+    if (arg.startsWith('--conv=')) {
+      flags.conv = arg.slice('--conv='.length);
+    }
+  }
+  return flags;
+}
+
+function exitQuietly() {
+  process.exit(0);
+}
+
+/** 读取 stdin JSON；带短超时，宿主未关闭 stdin 时也不会挂起。 */
+function readStdinJson(timeoutMs) {
+  return new Promise((resolve) => {
+    if (process.stdin.isTTY) {
+      resolve(null);
+      return;
+    }
+    let data = '';
+    let settled = false;
+    let timer = null;
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try {
+        process.stdin.removeAllListeners('data');
+        process.stdin.removeAllListeners('end');
+        process.stdin.removeAllListeners('error');
+        process.stdin.pause();
+      } catch {}
+      const trimmed = data.trim();
+      if (!trimmed) {
+        resolve(null);
+        return;
+      }
+      try {
+        resolve(JSON.parse(trimmed));
+      } catch {
+        resolve(null);
+      }
+    };
+    timer = setTimeout(finish, timeoutMs);
+    if (typeof timer.unref === 'function') timer.unref();
+    try {
+      process.stdin.setEncoding('utf8');
+    } catch {}
+    process.stdin.on('data', (chunk) => {
+      data += chunk;
+    });
+    process.stdin.on('end', finish);
+    process.stdin.on('error', finish);
+    try {
+      process.stdin.resume();
+    } catch {}
+  });
+}
+
+function deny(reason) {
+  const payload = {
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: reason,
+    },
+  };
+  try {
+    process.stdout.write(JSON.stringify(payload));
+  } catch {}
+  exitQuietly();
+}
+
+async function fetchGuard(serverUrl, convId) {
+  if (typeof fetch !== 'function') return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => {
+    try {
+      controller.abort();
+    } catch {}
+  }, REQUEST_TIMEOUT_MS);
+  if (typeof timer.unref === 'function') timer.unref();
+  try {
+    const response = await fetch(
+      `${serverUrl}/api/flow/guard/${encodeURIComponent(convId)}`,
+      { signal: controller.signal }
+    );
+    if (!response || !response.ok) return null;
+    const data = await response.json();
+    if (!data || typeof data !== 'object') return null;
+    const guard = data.guard && typeof data.guard === 'object' ? data.guard : data;
+    return guard && typeof guard === 'object' ? guard : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function main() {
+  const flags = parseFlags(process.argv);
+  const serverUrl = String(process.env.DEVATLAS_SERVER || '').replace(/\/$/, '');
+  const convId = String(flags.conv || process.env.DEVATLAS_CONV_ID || '').trim();
+
+  // 严格安全门：未绑定 DevAtlas 会话时零影响退出。
+  if (!serverUrl || !convId) exitQuietly();
+
+  const payload = await readStdinJson(STDIN_TIMEOUT_MS);
+  const data = payload && typeof payload === 'object' ? payload : {};
+  const toolName = String(data.tool_name || data.toolName || '');
+  const toolInput =
+    data.tool_input && typeof data.tool_input === 'object'
+      ? data.tool_input
+      : data.toolInput && typeof data.toolInput === 'object'
+        ? data.toolInput
+        : {};
+
+  // ---------------- 规则 1：禁止自我触发 DevAtlas 流控 ----------------
+  const normalizedToolName = toolName.trim().toLowerCase();
+  if (SHELL_TOOL_NAMES.has(normalizedToolName)) {
+    const command = typeof toolInput.command === 'string' ? toolInput.command : '';
+    if (command && SELF_TRIGGER_RE.test(command)) {
+      deny(SELF_TRIGGER_DENY_REASON);
+    }
+  }
+
+  // ---------------- 规则 2：动态流控守卫 ----------------
+  const guard = await fetchGuard(serverUrl, convId);
+  if (!guard || guard.mode !== 'ask_human_only') exitQuietly();
+
+  const normalizedTool = toolName.trim().toLowerCase();
+  if (MUTATING_TOOLS.has(normalizedTool)) {
+    deny(ASK_HUMAN_DENY_REASON);
+  }
+
+  // Read / Glob / Grep / LS / View / WebFetch / AskUserQuestion 等只读工具放行。
+  exitQuietly();
+}
+
+main().catch(() => exitQuietly());

@@ -1,0 +1,344 @@
+const fs = require('fs');
+const path = require('path');
+const store = require('./store');
+const workdoc = require('./workdoc');
+const { registry } = require('./cli/registry');
+
+const MAX_CONTEXT = 16000;
+
+// CLI 显示名：未知类型或 provider 加载失败时安全回退到 Claude Code。
+function cliLabel(conv) {
+  try {
+    return registry.get(conv?.cliType).label || 'Claude Code';
+  } catch {
+    return 'Claude Code';
+  }
+}
+
+function workdocCommands(node) {
+  const cli = path.join(store.ROOT, 'bin', 'workdoc.js');
+  return {
+    task: `node "${cli}"`,
+    global: `node "${cli}" global`,
+  };
+}
+
+function line(label, value) {
+  const text = String(value ?? '').trim();
+  return text ? `- ${label}：${text}` : null;
+}
+
+function short(value, max = 220) {
+  const text = String(value ?? '').replace(/\s+/g, ' ').trim();
+  return text.length > max ? `${text.slice(0, max)}…` : text;
+}
+
+/**
+ * 共享文档路径去重：同一份文档（path.resolve 后忽略大小写）在任意提示词中最多出现一次。
+ * 空路径直接丢弃，避免输出占位符或重复的「（启动时创建）」。
+ */
+function dedupeDocRefs(refs) {
+  const seen = new Set();
+  const result = [];
+  for (const ref of Array.isArray(refs) ? refs : []) {
+    const file = String(ref?.file ?? '').trim();
+    if (!file) continue;
+    let key = file.toLowerCase();
+    try {
+      key = path.resolve(file).toLowerCase();
+    } catch {
+      key = file.toLowerCase();
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const label = String(ref?.label ?? '').trim() || path.basename(file);
+    result.push({ label, file });
+  }
+  return result;
+}
+
+function taskDocPath(node) {
+  try {
+    return workdoc.ensureSync(node);
+  } catch {
+    return workdoc.fileFor(node) || '';
+  }
+}
+
+function globalDocPath() {
+  try {
+    return workdoc.ensureGlobalSync();
+  } catch {
+    return workdoc.GLOBAL_FILE;
+  }
+}
+
+// 上游任务组按 node.id 去重，且只列真实存在的共享文档。
+function upstreamNodes(state, node) {
+  const seen = new Set();
+  const result = [];
+  for (const edge of state.edges || []) {
+    if (edge.target !== node.id || seen.has(edge.source)) continue;
+    seen.add(edge.source);
+    const source = (state.nodes || []).find((item) => item.id === edge.source);
+    if (source) result.push(source);
+  }
+  return result;
+}
+
+function buildContext(node, conv) {
+  const state = store.get();
+  const root = state.project.root;
+  const card = node.taskCard || {};
+  const docs = workdocCommands(node);
+  const cwd = node.cwd ? path.resolve(root, node.cwd) : root;
+  const upstreams = upstreamNodes(state, node);
+
+  // 共享文档只列路径（去重），正文交给 CC 按需 Read，避免每个会话重复携带几千字。
+  const docRefs = dedupeDocRefs([
+    { label: '全局工作文档', file: globalDocPath() },
+    { label: '当前任务组工作文档', file: taskDocPath(node) },
+    ...upstreams.map((source) => {
+      const file = workdoc.fileFor(source);
+      let exists = false;
+      try {
+        exists = Boolean(file) && fs.existsSync(file);
+      } catch {
+        exists = false;
+      }
+      return { label: `上游「${source.title}」工作文档`, file: exists ? file : '' };
+    }),
+  ]);
+
+  const taskLines = [
+    line('为什么做', card.why),
+    line('讨论过什么', card.discussed),
+    line('怎么做', card.steps),
+    line('进度记录', card.progress),
+    line('当前阻塞', card.blocker),
+    line('下一步', card.next),
+  ].filter(Boolean);
+
+  const parts = [
+    `你是由 DevAtlas 开发图谱调度的 ${cliLabel(conv)} 会话，只负责当前任务组。`,
+    '## 项目',
+    `- 项目：${state.project.name}`,
+    `- 工作目录：${cwd}`,
+    `- 当前对话：${conv.title}${conv.sessionId ? `（session: ${conv.sessionId}）` : ''}`,
+    '## 当前任务组',
+    `- 标题：${node.title}${node.subtitle ? `（${node.subtitle}）` : ''}`,
+    `- 进度：${card.percent || 0}%`,
+    ...taskLines,
+    ...(upstreams.length
+      ? [
+          '## 上游任务组（连线参考，勿越权修改）',
+          ...upstreams.map((source) => {
+            const sourceCard = source.taskCard || {};
+            const tail = sourceCard.next ? ` · 下一步：${short(sourceCard.next, 100)}` : '';
+            return `- 「${source.title}」· 进度 ${sourceCard.percent || 0}%${tail}`;
+          }),
+        ]
+      : []),
+    '## 共享文档（按需 Read，勿在提示词中重复索取正文）',
+    ...docRefs.map((ref) => `- ${ref.label}：${ref.file}`),
+    '## 工作文档写入（必须用命令，勿直接 Edit/Write）',
+    `- 本组：\`${docs.task} append "改了什么/怎么验证"\`；另有 todo、done、rule 子命令`,
+    `- 全局：\`${docs.global} append "跨组改动/决策"\``,
+    '## 协作约定',
+    '- 所有读写限制在项目根目录内，不要修改 .devatlas 数据目录。',
+    '- 先读相关共享文档与现有代码，只改当前任务组范围内的文件；完成后说明改动、验证方式与剩余风险。',
+  ];
+  const text = parts.filter((item) => item !== null).join('\n');
+  return text.length > MAX_CONTEXT ? `${text.slice(0, MAX_CONTEXT)}\n…（上下文已截断）` : text;
+}
+
+// 多对话画布中的子会话（连线/派生新建）只注入极简系统提示词，
+// 避免把全局工作文档、任务卡、协作规则等冗余上下文全部塞进 --append-system-prompt。
+function buildMinimalContext(node, conv) {
+  const state = store.get();
+  const cwd = node.cwd ? path.resolve(state.project.root, node.cwd) : state.project.root;
+  return [
+    `你是 DevAtlas 多对话画布中的 ${cliLabel(conv)} 子会话。`,
+    `- 项目：${state.project.name}（${cwd}）`,
+    `- 对话：${conv.title}${conv.sessionId ? `（session: ${conv.sessionId}）` : ''}`,
+    '- 聚焦处理连线交接或用户直接指派的问题，所有改动限制在项目根目录内。',
+  ].join('\n');
+}
+
+function writeSnapshot(convId, text) {
+  try {
+    fs.mkdirSync(store.CONTEXT_DIR, { recursive: true });
+    const file = path.join(store.CONTEXT_DIR, `${convId}.md`);
+    fs.writeFileSync(file, text, 'utf8');
+    return file;
+  } catch (error) {
+    console.error('[context] snapshot failed:', error.message);
+    return null;
+  }
+}
+
+// 中途补充：同一上游会话已同步过时，提示只关注 sinceAt 之后的增量。
+function midSessionNote(sinceAt) {
+  const ts = String(sinceAt || '').trim();
+  return ts ? `（仅关注 ${ts} 之后的新增进展，无需重复此前已同步内容）` : '';
+}
+
+// 多对话复杂窗口：极简上下文提取提示词；midSession=true 时为中途增量补充。
+function buildExtractPrompt({
+  sourceNode,
+  sourceConv,
+  transcriptFile,
+  customPrompt = '',
+  token,
+  direction = 'forward',
+  midSession = false,
+  sinceAt = '',
+}) {
+  const conv = sourceConv || {};
+  const sessionId = conv.sessionId || '';
+  const file = transcriptFile || '尚未生成';
+  let head;
+  if (midSession) {
+    head = `[${token}] （中途补充上下文）请仅读取新增关联会话记录文件 ${file}（session id: ${sessionId}），用 3-5 句话提炼与当前任务相关的增量要点后等待我的问题；不要重复当前对话已讨论的内容，不要扫描代码库或修改文件。${midSessionNote(sinceAt)}`;
+  } else {
+    head =
+      direction === 'return'
+        ? `[${token}] 请仅读取子对话记录文件 ${file}（session id: ${sessionId}），用 3-5 句话简要总结其结论与改动后等待我的问题；不要扫描代码库或修改文件。`
+        : `[${token}] 请仅读取会话记录文件 ${file}（session id: ${sessionId}），用 3-5 句话简要总结核心上下文后等待我的问题；不要扫描代码库或修改文件。`;
+  }
+  const parts = [head];
+  if (typeof customPrompt === 'string' && customPrompt.trim()) {
+    parts.push(`补充要求：${customPrompt.trim()}`);
+  }
+  return parts.join('\n');
+}
+
+// 把一条连线条目整理成批量提取所需的紧凑结构（token / 补充要求均可合并多条）。
+function normalizeBatchItem(item, options = {}) {
+  if (!item) return null;
+  const conv = item.sourceConv || {};
+  const sessionId = String(conv.sessionId || '').trim();
+  const transcriptFile = String(item.transcriptFile || '').trim();
+  const token = String(item.token || '').trim();
+  const customPrompt = typeof item.customPrompt === 'string' ? item.customPrompt.trim() : '';
+  const midSession =
+    item.midSession === undefined ? Boolean(options.midSession) : Boolean(item.midSession);
+  const sinceAt = String(item.sinceAt ?? options.sinceAt ?? '').trim();
+  return {
+    sourceConv: conv,
+    sessionId,
+    transcriptFile,
+    tokens: token ? [token] : [],
+    prompts: customPrompt ? [customPrompt] : [],
+    direction: item.direction === 'return' ? 'return' : 'forward',
+    midSession,
+    sinceAt,
+  };
+}
+
+// 同一上游会话只保留一条引用：优先 sessionId，其次记录文件路径。
+function batchItemKey(item) {
+  if (item.sessionId) return `s:${item.sessionId.toLowerCase()}`;
+  if (item.transcriptFile) {
+    try {
+      return `f:${path.resolve(item.transcriptFile).toLowerCase()}`;
+    } catch {
+      return `f:${item.transcriptFile.toLowerCase()}`;
+    }
+  }
+  return '';
+}
+
+/**
+ * 多条连线合并投递：共享指令头只输出一次，同一上游会话/记录文件只引用一次，
+ * 相同补充要求也只保留一次；每条连线的 token 全部保留，保证 verifyConvTokens 命中。
+ */
+function buildBatchExtractPrompt(items, options = {}) {
+  const opts = options && typeof options === 'object' ? options : {};
+  const list = (Array.isArray(items) ? items : [])
+    .map((item) => normalizeBatchItem(item, opts))
+    .filter(Boolean);
+  if (!list.length) return '';
+  if (list.length === 1) {
+    const [item] = list;
+    return buildExtractPrompt({
+      sourceConv: item.sourceConv,
+      transcriptFile: item.transcriptFile,
+      customPrompt: item.prompts[0] || '',
+      token: item.tokens[0] || '',
+      direction: item.direction,
+      midSession: item.midSession,
+      sinceAt: item.sinceAt,
+    });
+  }
+
+  const seen = new Map();
+  const unique = [];
+  for (const item of list) {
+    const key = batchItemKey(item);
+    if (!key) {
+      unique.push(item);
+      continue;
+    }
+    const prev = seen.get(key);
+    if (!prev) {
+      seen.set(key, item);
+      unique.push(item);
+      continue;
+    }
+    // 同一会话的重复连线合并到同一条引用，但 token 全部保留。
+    for (const token of item.tokens) {
+      if (!prev.tokens.includes(token)) prev.tokens.push(token);
+    }
+    for (const prompt of item.prompts) {
+      if (!prev.prompts.includes(prompt)) prev.prompts.push(prompt);
+    }
+    if (!prev.sinceAt && item.sinceAt) prev.sinceAt = item.sinceAt;
+    if (item.midSession) prev.midSession = true;
+  }
+
+  const prompts = [];
+  for (const item of unique) {
+    for (const prompt of item.prompts) {
+      if (!prompts.includes(prompt)) prompts.push(prompt);
+    }
+  }
+
+  const midSession = unique.some((item) => item.midSession);
+  const header = midSession
+    ? '（中途补充上下文）请按下列记录文件逐个只读提取增量上下文：每个文件仅用 3-5 句话提炼与当前任务相关的新增要点，不要重复当前对话已讨论的内容，不要扫描代码库或修改文件，提炼后等待我的问题。'
+    : '请按下列记录文件逐个只读提取上下文：每个文件仅用 3-5 句话总结结论与改动，不要扫描代码库或修改文件，总结后等待我的问题。';
+  const parts = [
+    header,
+    ...unique.map((item) => {
+      const tokens = item.tokens.map((token) => `[${token}]`).join(' ');
+      const kind = item.direction === 'return' ? '子对话回传' : '上游对话';
+      const sessionId = item.sessionId || '（无 session id）';
+      const file = item.transcriptFile || '尚未生成';
+      const note = item.midSession ? midSessionNote(item.sinceAt) : '';
+      return `- ${tokens} ${kind} session ${sessionId}（记录文件：${file}）${note}`;
+    }),
+  ];
+  if (prompts.length) parts.push(`补充要求：${prompts.join('；')}`);
+  return parts.join('\n');
+}
+
+// 判断记录文件是否真实存在且已有内容（空文件不能用于上下文提取）。
+function hasTranscript(file) {
+  if (!file) return false;
+  try {
+    return fs.statSync(file).size > 20;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = {
+  buildContext,
+  buildMinimalContext,
+  writeSnapshot,
+  buildExtractPrompt,
+  buildBatchExtractPrompt,
+  dedupeDocRefs,
+  hasTranscript,
+};

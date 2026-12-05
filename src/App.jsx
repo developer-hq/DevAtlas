@@ -1,0 +1,1691 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ReactFlowProvider } from '@xyflow/react';
+import Canvas from './Canvas.jsx';
+import Inspector from './Inspector.jsx';
+import TerminalDock from './TerminalDock.jsx';
+import SettingsDialog from './SettingsDialog.jsx';
+import AIGenerateModal from './AIGenerateModal.jsx';
+import WorkdocModal from './WorkdocModal.jsx';
+import NotificationModal from './NotificationModal.jsx';
+import CliSetupSuggestionModal from './CliSetupSuggestionModal.jsx';
+import RoadmapDrawer, { isRunLive } from './RoadmapDrawer.jsx';
+import { api, cliMeta, isValidCliType } from './api.js';
+import { isLive } from './status.js';
+
+const IS_MAC =
+  typeof navigator !== 'undefined' &&
+  /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
+const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl+';
+const CLI_STORAGE_KEY = 'devatlas.cliType';
+const ROADMAP_OPEN_KEY = 'devatlas.roadmap.open';
+const ROADMAP_HEIGHT_KEY = 'devatlas.roadmap.height';
+
+function readStoredCli() {
+  try {
+    const value = localStorage.getItem(CLI_STORAGE_KEY);
+    return isValidCliType(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+// 进入工作区默认展开 Roadmap；只有用户显式隐藏过才记忆为关闭。
+function readRoadmapOpen() {
+  try {
+    const value = localStorage.getItem(ROADMAP_OPEN_KEY);
+    return value === null ? true : value !== '0';
+  } catch {
+    return true;
+  }
+}
+
+// 默认高度是工作区（视口减去 58px 顶栏）的 1/3。
+function defaultRoadmapHeight() {
+  return Math.max(200, Math.round((window.innerHeight - 58) / 3));
+}
+
+function readRoadmapHeight() {
+  try {
+    const value = Number(localStorage.getItem(ROADMAP_HEIGHT_KEY));
+    if (Number.isFinite(value) && value >= 170) return Math.round(value);
+  } catch {}
+  return defaultRoadmapHeight();
+}
+
+function findConversation(state, convId) {
+  if (!state || !convId) return null;
+  for (const node of state.nodes || []) {
+    const conv = (node.conversations || []).find((item) => item.id === convId);
+    if (conv) return { node, conv };
+  }
+  return null;
+}
+
+const AI_CLI_IDS = ['claude', 'agy', 'codex'];
+
+function buildCliIndex(list) {
+  const byId = {};
+  for (const item of list || []) {
+    if (item && item.id) byId[item.id] = item;
+  }
+  return byId;
+}
+
+/**
+ * /api/clis 返回 { list, byId, hasAnyAiCli }；旧格式可能只有数组。
+ * 统一成带 byId / hasAnyAiCli 的对象，供安装引导弹窗与未安装标记共用。
+ */
+function normalizeClis(info) {
+  if (!info) return null;
+  if (Array.isArray(info)) {
+    const list = info;
+    const byId = buildCliIndex(list);
+    return { list, byId, hasAnyAiCli: AI_CLI_IDS.some((id) => byId[id]?.found === true) };
+  }
+  if (!Array.isArray(info.list) && !Array.isArray(info.clis)) return info;
+  const list = Array.isArray(info.list) ? info.list : info.clis;
+  const byId = info.byId && typeof info.byId === 'object' ? info.byId : buildCliIndex(list);
+  const hasAnyAiCli =
+    info.hasAnyAiCli !== undefined
+      ? Boolean(info.hasAnyAiCli)
+      : AI_CLI_IDS.some((id) => byId[id]?.found === true);
+  return { ...info, list, byId, hasAnyAiCli };
+}
+
+function anyAiCliFound(clis) {
+  if (!clis) return true;
+  if (clis.hasAnyAiCli !== undefined) return Boolean(clis.hasAnyAiCli);
+  const byId = clis.byId || (Array.isArray(clis) ? buildCliIndex(clis) : null);
+  if (byId) return AI_CLI_IDS.some((id) => byId[id]?.found === true);
+  return AI_CLI_IDS.some((id) => clis[id]?.found === true);
+}
+
+/**
+ * 把文本写入系统剪贴板：优先 Clipboard API，失败时降级到 textarea + execCommand。
+ * 返回是否写入成功。
+ */
+async function writeClipboardText(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // 权限被拒或非安全上下文，继续走降级方案。
+    }
+  }
+
+  let area = null;
+  try {
+    area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-9999px';
+    area.style.left = '-9999px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+    area.setSelectionRange(0, area.value.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    if (area && area.parentNode) area.parentNode.removeChild(area);
+  }
+}
+
+function applyStatus(previous, message) {
+  if (!previous) return previous;
+  let changed = false;
+  const nodes = (previous.nodes || []).map((node) => {
+    let nodeChanged = false;
+    const conversations = (node.conversations || []).map((conv) => {
+      if (conv.id !== message.convId) return conv;
+      changed = true;
+      nodeChanged = true;
+      return {
+        ...conv,
+        status: message.status,
+        lastExitCode: message.exitCode ?? conv.lastExitCode,
+        startedAt: message.startedAt ?? conv.startedAt,
+        lastActiveAt: message.lastActiveAt ?? conv.lastActiveAt,
+      };
+    });
+    return nodeChanged ? { ...node, conversations } : node;
+  });
+  return changed ? { ...previous, nodes } : previous;
+}
+
+export default function App() {
+  const [state, setState] = useState(null);
+  const [claude, setClaude] = useState(null);
+  const [clis, setClis] = useState(null);
+  const [selectedCli, setSelectedCli] = useState(() => readStoredCli() || 'claude');
+  const [connected, setConnected] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [selectedNodeId, setSelectedNodeId] = useState(null);
+  const [activeConvId, setActiveConvId] = useState(null);
+  const [dockOpen, setDockOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [todoOpen, setTodoOpen] = useState(() => {
+    try {
+      return localStorage.getItem('devatlas.todo.open') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [notifications, setNotifications] = useState([]);
+  const [previewNotif, setPreviewNotif] = useState(null);
+  const [notifOpen, setNotifOpen] = useState(() => {
+    try {
+      return localStorage.getItem('devatlas.notif.open') !== '0';
+    } catch {
+      return true;
+    }
+  });
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState(null);
+  const [epoch, setEpoch] = useState(0);
+  const [cliSetupOpen, setCliSetupOpen] = useState(false);
+  const [cliRechecking, setCliRechecking] = useState(false);
+  const setupAutoShownRef = useRef(false);
+  const [handoffLocks, setHandoffLocks] = useState({});
+  // 聊天级 A2A 流控遥测：{ activeByTarget, queues, pausedTargets, guards }。
+  // 后端未上线时保持 null，画布按 idle 纯色集成电路渲染。
+  const [flowState, setFlowState] = useState(null);
+  // 底部执行历史甘特图：操作记录 + 展开状态 / 高度 / 全屏。
+  const [timelineRuns, setTimelineRuns] = useState([]);
+  const [roadmapOpen, setRoadmapOpen] = useState(readRoadmapOpen);
+  const [roadmapHeight, setRoadmapHeight] = useState(readRoadmapHeight);
+  const [roadmapFullscreen, setRoadmapFullscreen] = useState(false);
+  const [aiOpen, setAiOpen] = useState(false);
+  const [aiMode, setAiMode] = useState('group');
+  const [aiTarget, setAiTarget] = useState(null);
+  const [aiBusy, setAiBusy] = useState(false);
+  const [contextText, setContextText] = useState('');
+  const [docOpen, setDocOpen] = useState(false);
+  const [docMode, setDocMode] = useState('task');
+  const [docNodeId, setDocNodeId] = useState(null);
+  const [docData, setDocData] = useState(null);
+  const [docBusy, setDocBusy] = useState(false);
+  const toastTimer = useRef(null);
+  const clipboardRef = useRef(null);
+
+  // 至少有一个可用 AI CLI 才允许 AI 生成；shell 不计入。
+  const hasAnyAiCli = clis ? anyAiCliFound(clis) : true;
+
+  const notify = useCallback((message, tone = 'error') => {
+    window.clearTimeout(toastTimer.current);
+    setToast({ message, tone });
+    toastTimer.current = window.setTimeout(() => setToast(null), 4200);
+  }, []);
+
+  const refresh = useCallback(async () => {
+    try {
+      const [next, info, cliInfo, notifInfo, flowInfo, timelineInfo] = await Promise.all([
+        api.getState(),
+        api.getClaude(),
+        // CLI 探测端点可能尚未上线，不应阻塞主状态加载。
+        api.getClis().catch(() => null),
+        // 通知接口同样可能尚未上线，缺失时按空列表处理。
+        api.getNotifications().catch(() => ({ list: [] })),
+        // 流控遥测接口同样可能尚未上线，缺失时保持 null（全部按未激活渲染）。
+        api.getFlowState().catch(() => null),
+        // 时间轴接口可能先于后端上线：失败时保留当前记录，不影响主界面。
+        api.getTimeline().catch(() => null),
+      ]);
+      setState(next);
+      setClaude(info);
+      const nextClis = normalizeClis(cliInfo);
+      if (nextClis) setClis(nextClis);
+      if (Array.isArray(notifInfo)) setNotifications(notifInfo);
+      else if (Array.isArray(notifInfo?.list)) setNotifications(notifInfo.list);
+      // /api/flow/state 返回 { ok, flowState }；兼容直接返回快照的实现。
+      const nextFlowState = flowInfo?.flowState || flowInfo;
+      if (nextFlowState && typeof nextFlowState === 'object') setFlowState(nextFlowState);
+      const nextRuns = Array.isArray(timelineInfo)
+        ? timelineInfo
+        : Array.isArray(timelineInfo?.runs)
+          ? timelineInfo.runs
+          : Array.isArray(next?.timelineRuns)
+            ? next.timelineRuns
+            : null;
+      if (nextRuns) setTimelineRuns(nextRuns);
+      setLoadError('');
+    } catch (error) {
+      setLoadError(error.message);
+    }
+  }, []);
+
+  const pickedCliRef = useRef(false);
+  const selectCli = useCallback((value) => {
+    if (!isValidCliType(value)) return;
+    pickedCliRef.current = true;
+    setSelectedCli(value);
+    try {
+      localStorage.setItem(CLI_STORAGE_KEY, value);
+    } catch {}
+  }, []);
+
+  // 只有用户显式展开/隐藏时才写入 localStorage；首次进入仍按默认展开。
+  const showRoadmap = useCallback(() => {
+    setRoadmapOpen(true);
+    try {
+      localStorage.setItem(ROADMAP_OPEN_KEY, '1');
+    } catch {}
+  }, []);
+
+  const hideRoadmap = useCallback(() => {
+    setRoadmapOpen(false);
+    setRoadmapFullscreen(false);
+    try {
+      localStorage.setItem(ROADMAP_OPEN_KEY, '0');
+    } catch {}
+  }, []);
+
+  const commitRoadmapHeight = useCallback((value) => {
+    const next = Math.max(170, Math.round(Number(value) || 0));
+    setRoadmapHeight(next);
+    try {
+      localStorage.setItem(ROADMAP_HEIGHT_KEY, String(next));
+    } catch {}
+  }, []);
+
+  const timelineActiveCount = useMemo(
+    () => timelineRuns.reduce((sum, run) => sum + (isRunLive(run) ? 1 : 0), 0),
+    [timelineRuns]
+  );
+
+  // 没有本地记忆时，跟随设置里的默认 CLI；用户手动选过就以用户选择为准。
+  useEffect(() => {
+    if (pickedCliRef.current || readStoredCli()) return;
+    const fallback = state?.settings?.defaultCli;
+    if (isValidCliType(fallback)) setSelectedCli(fallback);
+  }, [state?.settings?.defaultCli]);
+
+  useEffect(() => {
+    refresh();
+    return () => window.clearTimeout(toastTimer.current);
+  }, [refresh]);
+
+  // 首次检测到没有任何 AI CLI 时自动弹出一次安装引导；之后不再打扰。
+  useEffect(() => {
+    if (!clis || hasAnyAiCli || setupAutoShownRef.current) return;
+    setupAutoShownRef.current = true;
+    setCliSetupOpen(true);
+  }, [clis, hasAnyAiCli]);
+
+  const recheckClis = useCallback(async () => {
+    setCliRechecking(true);
+    try {
+      const info = await api.getClis(true);
+      const next = normalizeClis(info);
+      if (next) setClis(next);
+      if (next && anyAiCliFound(next)) notify('CLI 检测完成，已找到可用的 AI CLI', 'ok');
+      else notify('仍未检测到可用的 AI CLI 工具', 'info');
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setCliRechecking(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    let disposed = false;
+    let socket = null;
+    let retry = null;
+    let attempts = 0;
+
+    const connect = () => {
+      if (disposed) return;
+      const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+      socket.onopen = () => {
+        attempts = 0;
+        setConnected(true);
+      };
+      socket.onmessage = (event) => {
+        let message;
+        try {
+          message = JSON.parse(event.data);
+        } catch {
+          return;
+        }
+        if (message.type === 'state' && message.state) {
+          setState(message.state);
+          if (Array.isArray(message.state.timelineRuns)) setTimelineRuns(message.state.timelineRuns);
+        }
+        if (message.type === 'timeline-runs' && Array.isArray(message.runs)) {
+          setTimelineRuns(message.runs);
+        }
+        if (message.type === 'timeline-run' && message.run?.id) {
+          const incoming = message.run;
+          setTimelineRuns((previous) => {
+            const index = previous.findIndex((item) => item?.id === incoming.id);
+            if (index < 0) return [...previous, incoming];
+            const next = previous.slice();
+            next[index] = { ...next[index], ...incoming };
+            return next;
+          });
+        }
+        if (message.type === 'status') setState((previous) => applyStatus(previous, message));
+        if (message.type === 'notice') notify(message.message, message.level === 'info' ? 'info' : 'error');
+        if (message.type === 'conv-handoff' && message.convId) {
+          setHandoffLocks((previous) => {
+            const next = { ...previous };
+            if (message.locked) {
+              next[message.convId] = {
+                locked: true,
+                linkIds: Array.isArray(message.linkIds) ? message.linkIds : [],
+              };
+            } else {
+              delete next[message.convId];
+            }
+            return next;
+          });
+        }
+        if (message.type === 'handoff-locks') {
+          const locks = message.locks && typeof message.locks === 'object' ? message.locks : {};
+          const next = {};
+          for (const [convId, lock] of Object.entries(locks)) {
+            if (lock?.locked) {
+              next[convId] = {
+                locked: true,
+                linkIds: Array.isArray(lock.linkIds) ? lock.linkIds : [],
+              };
+            }
+          }
+          setHandoffLocks(next);
+        }
+        if (message.type === 'flow-state' && message.flowState) {
+          setFlowState(message.flowState);
+        }
+        if (message.type === 'cli-notifications') {
+          setNotifications(Array.isArray(message.list) ? message.list : []);
+        }
+        if (message.type === 'cli-notification' && message.notification?.id) {
+          const incoming = message.notification;
+          // 新通知置顶并按 id 去重；自动展开面板，避免用户错过。
+          setNotifications((previous) => [
+            incoming,
+            ...previous.filter((item) => item.id !== incoming.id),
+          ]);
+          setNotifOpen(true);
+          try {
+            localStorage.setItem('devatlas.notif.open', '1');
+          } catch {}
+        }
+      };
+      socket.onclose = () => {
+        if (disposed) return;
+        setConnected(false);
+        attempts += 1;
+        retry = window.setTimeout(connect, Math.min(6000, 500 * attempts));
+      };
+      socket.onerror = () => {
+        try {
+          socket.close();
+        } catch {}
+      };
+    };
+
+    connect();
+    return () => {
+      disposed = true;
+      window.clearTimeout(retry);
+      if (socket) socket.close();
+    };
+  }, [notify]);
+
+  const active = findConversation(state, activeConvId);
+  const selectedNode = state?.nodes?.find((node) => node.id === selectedNodeId) || active?.node || null;
+
+  useEffect(() => {
+    if (activeConvId && state && !active) {
+      setActiveConvId(null);
+      setDockOpen(false);
+    }
+  }, [active, activeConvId, state]);
+
+  useEffect(() => {
+    if (selectedNodeId && state && !selectedNode) setSelectedNodeId(null);
+  }, [selectedNode, selectedNodeId, state]);
+
+  const runningCount = useMemo(
+    () =>
+      (state?.nodes || []).reduce(
+        (sum, node) => sum + (node.conversations || []).filter((conv) => isLive(conv.status)).length,
+        0
+      ),
+    [state]
+  );
+
+  useEffect(() => {
+    document.title = runningCount > 0 ? `(${runningCount}) DevAtlas · 开发图谱` : 'DevAtlas · 开发图谱';
+  }, [runningCount]);
+
+  useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === 'Escape') {
+        // 安装引导层级最高（z-index 390），先关它，再处理通知 / 设置 / 终端。
+        if (cliSetupOpen) setCliSetupOpen(false);
+        else if (previewNotif) setPreviewNotif(null);
+        else if (settingsOpen) setSettingsOpen(false);
+        else if (roadmapFullscreen) setRoadmapFullscreen(false);
+        else if (dockOpen) setDockOpen(false);
+      }
+      if (event.key === '`' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        setDockOpen((value) => !value);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [cliSetupOpen, dockOpen, previewNotif, roadmapFullscreen, settingsOpen]);
+
+  const openConv = useCallback((nodeId, convId) => {
+    setSelectedNodeId(nodeId);
+    setActiveConvId(convId);
+    setDockOpen(true);
+    setInspectorOpen(true);
+  }, []);
+
+  const openFolder = useCallback(
+    async (convId) => {
+      try {
+        const result = await api.openFolder(convId || activeConvId || undefined);
+        notify(`已打开 ${result.dir}`, 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [activeConvId, notify]
+  );
+
+  const start = useCallback(async () => {
+    if (!activeConvId) return;
+    setBusy(true);
+    try {
+      await api.startConversation(activeConvId, 112, 32);
+      setEpoch((value) => value + 1);
+    } catch (error) {
+      notify(error.message);
+      // CLI 未安装：直接给出可复制的安装指引，而不是只丢一条报错。
+      if (/未找到.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
+    } finally {
+      setBusy(false);
+    }
+  }, [activeConvId, notify]);
+
+  const stop = useCallback(async () => {
+    if (!activeConvId) return;
+    setBusy(true);
+    try {
+      await api.stopConversation(activeConvId);
+      if (active?.conv?.cliType === 'shell') notify('Bash 终端已停止');
+      else notify('已停止，正在总结并更新任务卡…');
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }, [active?.conv?.cliType, activeConvId, notify]);
+
+  const restart = useCallback(async () => {
+    if (!activeConvId) return;
+    setBusy(true);
+    try {
+      await api.restartConversation(activeConvId, 112, 32);
+      setEpoch((value) => value + 1);
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }, [activeConvId, notify]);
+
+  const reset = useCallback(async () => {
+    if (!activeConvId) return;
+    const cli = cliMeta(active?.conv?.cliType);
+    if (!window.confirm(`新建会话会结束当前终端并清空这段对话的 ${cli.label} 上下文，继续？`)) return;
+    setBusy(true);
+    try {
+      await api.resetConversation(activeConvId);
+      setEpoch((value) => value + 1);
+      notify(`已准备新的 ${cli.label} 会话，点击启动即可`, 'ok');
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setBusy(false);
+    }
+  }, [active?.conv?.cliType, activeConvId, notify]);
+
+  // 复杂画布会同时操作多个对话，需要按任意 convId 启停/重启（不局限于 activeConvId）。
+  const startConv = useCallback(
+    async (convId) => {
+      if (!convId) return;
+      setBusy(true);
+      try {
+        await api.startConversation(convId, 112, 32);
+        setEpoch((value) => value + 1);
+      } catch (error) {
+        notify(error.message);
+        if (/未找到.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [notify]
+  );
+
+  const stopConv = useCallback(
+    async (convId) => {
+      if (!convId) return;
+      setBusy(true);
+      try {
+        await api.stopConversation(convId);
+        const target = findConversation(state, convId)?.conv;
+        if (target?.cliType === 'shell') notify('Bash 终端已停止', 'info');
+        else notify('已停止，正在总结并更新任务卡…', 'info');
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [notify, state]
+  );
+
+  const restartConv = useCallback(
+    async (convId) => {
+      if (!convId) return;
+      setBusy(true);
+      try {
+        await api.restartConversation(convId, 112, 32);
+        setEpoch((value) => value + 1);
+        notify('已重启对话终端', 'ok');
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    [notify]
+  );
+
+  // extra 透传给后端，例如 { parentConvId: workspaceId }，让画布内新建的 CC 封装到当前顶层对话。
+  const createConv = useCallback(async (nodeId, title, extra) => {
+    const conv = await api.addConversation(nodeId, title, extra);
+    return conv;
+  }, []);
+
+  // 每个顶层对话独立记住自己的窗口模式（单对话 / 多对话画布）。
+  const setConvMode = useCallback(
+    async (convId, nextMode) => {
+      if (!convId) return null;
+      try {
+        return await api.updateConversation(convId, {
+          windowMode: nextMode === 'multi' ? 'multi' : 'single',
+        });
+      } catch (error) {
+        notify(error.message);
+        return null;
+      }
+    },
+    [notify]
+  );
+
+  const toggleNotifOpen = useCallback(() => {
+    setNotifOpen((value) => {
+      const next = !value;
+      try {
+        localStorage.setItem('devatlas.notif.open', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const markNotifRead = useCallback((id) => {
+    setNotifications((previous) =>
+      previous.map((item) => (item.id === id ? { ...item, read: true } : item))
+    );
+    api.markNotificationRead(id).catch(() => {});
+  }, []);
+
+  // 单击通知行：标记已读并打开三段式预览弹窗。
+  const openNotification = useCallback(
+    (item) => {
+      if (!item) return;
+      setPreviewNotif(item);
+      if (!item.read) markNotifRead(item.id);
+    },
+    [markNotifRead]
+  );
+
+  // 直接跳转：子 CC 通知先打开父对话的多对话画布，让子 CLI 卡片立刻可见。
+  const openConvFromNotification = useCallback(
+    async (item) => {
+      if (!item) return;
+      const found = findConversation(state, item.convId);
+      const parentId = item.parentConvId || found?.conv?.parentConvId || null;
+      if (parentId) {
+        const parent = findConversation(state, parentId);
+        if (parent?.conv?.windowMode !== 'multi') await setConvMode(parentId, 'multi');
+        const nodeId = parent?.node?.id || item.nodeId || found?.node?.id;
+        if (nodeId) openConv(nodeId, parentId);
+      } else {
+        const nodeId = item.nodeId || found?.node?.id;
+        if (nodeId) openConv(nodeId, item.convId);
+      }
+      if (!item.read) markNotifRead(item.id);
+      setPreviewNotif(null);
+    },
+    [markNotifRead, openConv, setConvMode, state]
+  );
+
+  // 通知全局快捷键：Alt+1..9 打开第 n 条通知，Alt+N 打开最新一条。
+  // 必须放在 openConvFromNotification 声明之后：依赖数组在渲染期求值，
+  // 提前引用会触发 TDZ ReferenceError。
+  useEffect(() => {
+    const onKey = (event) => {
+      const el = document.activeElement;
+      const tag = el?.tagName;
+      if (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        el?.isContentEditable ||
+        el?.closest?.('.xterm-helper-textarea')
+      ) {
+        return;
+      }
+      if (!event.altKey || event.ctrlKey || event.metaKey) return;
+      const isN = event.code === 'KeyN' || String(event.key).toLowerCase() === 'n';
+      if (isN) {
+        if (notifications[0]) {
+          event.preventDefault();
+          openConvFromNotification(notifications[0]);
+        }
+        return;
+      }
+      let digit = /^[1-9]$/.test(event.key) ? Number(event.key) : 0;
+      if (!digit && /^Digit[1-9]$/.test(event.code || '')) digit = Number(event.code.slice(5));
+      if (digit) {
+        const item = notifications[digit - 1];
+        if (item) {
+          event.preventDefault();
+          openConvFromNotification(item);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [notifications, openConvFromNotification]);
+
+  const dismissNotification = useCallback(
+    async (id) => {
+      setNotifications((previous) => previous.filter((item) => item.id !== id));
+      setPreviewNotif((previous) => (previous?.id === id ? null : previous));
+      try {
+        await api.dismissNotification(id);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const clearNotifications = useCallback(async () => {
+    setNotifications([]);
+    setPreviewNotif(null);
+    try {
+      await api.clearNotifications();
+    } catch (error) {
+      notify(error.message);
+    }
+  }, [notify]);
+
+  // 右键菜单「⧉ 提取上下文」：提取后直接写入系统剪贴板，用户可立即粘贴。
+  const extractContextToClipboard = useCallback(
+    async (convId, customPrompt = '') => {
+      if (!convId) {
+        notify('请先选择一个对话再提取上下文');
+        return false;
+      }
+      try {
+        const result = await api.extractContext(convId, customPrompt);
+        const text = typeof result === 'string' ? result : result?.text;
+        if (!text || !String(text).trim()) throw new Error('没有可复制的上下文');
+        const ok = await writeClipboardText(String(text));
+        if (!ok) throw new Error('写入剪贴板失败，请检查浏览器剪贴板权限');
+        notify(`已复制上下文，可直接 ${MOD_KEY}V`, 'ok');
+        return true;
+      } catch (error) {
+        notify(error?.message || '提取上下文失败');
+        return false;
+      }
+    },
+    [notify]
+  );
+
+  const addNode = useCallback(
+    async (position) => {
+      try {
+        const node = await api.createNode({
+          title: '新任务组',
+          x: Math.round(position?.x ?? 160),
+          y: Math.round(position?.y ?? 140),
+        });
+        setSelectedNodeId(node.id);
+        setInspectorOpen(true);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const addConversation = useCallback(
+    async (nodeId, cliType) => {
+      try {
+        const conv = await api.addConversation(nodeId, undefined, {
+          cliType: cliType || selectedCli,
+        });
+        openConv(nodeId, conv.id);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify, openConv, selectedCli]
+  );
+
+  const deleteConversation = useCallback(
+    async (conv) => {
+      try {
+        await api.deleteConversation(conv.id);
+        if (conv.id === activeConvId) {
+          setActiveConvId(null);
+          setDockOpen(false);
+        }
+        notify(`已删除对话「${conv.title}」`, 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [activeConvId, notify]
+  );
+
+  const renameConversation = useCallback(
+    async (conv, title) => {
+      const next = (title || '').trim();
+      if (!next || next === conv.title) return;
+      try {
+        await api.updateConversation(conv.id, { title: next });
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const toggleTodoOpen = useCallback(() => {
+    setTodoOpen((value) => {
+      const next = !value;
+      try {
+        localStorage.setItem('devatlas.todo.open', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const addTodo = useCallback(
+    async (text, groupId) => {
+      try {
+        await api.addTodo(text, groupId);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const moveTodo = useCallback(
+    async (id, groupId, beforeId) => {
+      try {
+        await api.moveTodo(id, groupId, beforeId);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const addTodoGroup = useCallback(
+    async (title) => {
+      try {
+        await api.addTodoGroup(title);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const renameTodoGroup = useCallback(
+    async (id, title) => {
+      try {
+        await api.updateTodoGroup(id, { title });
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const deleteTodoGroup = useCallback(
+    async (id) => {
+      try {
+        await api.deleteTodoGroup(id);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const toggleTodo = useCallback(
+    async (id, done) => {
+      try {
+        await api.updateTodo(id, { done });
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const updateTodo = useCallback(
+    async (id, patch) => {
+      try {
+        await api.updateTodo(id, patch);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const deleteTodo = useCallback(
+    async (id) => {
+      try {
+        await api.deleteTodo(id);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const reorderTodo = useCallback(
+    async (ids, groupId) => {
+      try {
+        await api.reorderTodos(ids, groupId);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const clearDoneTodos = useCallback(
+    async (groupId) => {
+      try {
+        await api.clearDoneTodos(groupId);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const deleteNode = useCallback(
+    async (nodeId) => {
+      try {
+        await api.deleteNode(nodeId);
+        if (selectedNodeId === nodeId) setSelectedNodeId(null);
+        if (active?.node?.id === nodeId) {
+          setActiveConvId(null);
+          setDockOpen(false);
+        }
+        notify('已删除任务组', 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [active, notify, selectedNodeId]
+  );
+
+  const saveNode = useCallback(
+    async (nodeId, patch) => {
+      try {
+        await api.updateNode(nodeId, patch);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const duplicateNode = useCallback(
+    async (nodeId) => {
+      try {
+        const node = await api.duplicateNode(nodeId);
+        setSelectedNodeId(node.id);
+        setInspectorOpen(true);
+        notify(`已复制任务组「${node.title}」`, 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const copyNode = useCallback(async () => {
+    const node = state?.nodes?.find((item) => item.id === selectedNodeId);
+    if (!node) {
+      notify(`先点选一个任务组，再按 ${MOD_KEY}C`);
+      return;
+    }
+    const payload = {
+      title: node.title,
+      subtitle: node.subtitle,
+      color: node.color,
+      cwd: node.cwd || '',
+      taskCard: node.taskCard,
+      conversations: (node.conversations || []).map((conv) => conv.title),
+      x: node.x,
+      y: node.y,
+    };
+    clipboardRef.current = payload;
+    try {
+      await navigator.clipboard.writeText(`DEVATLAS-NODE/1:${JSON.stringify(payload)}`);
+      notify(`已复制任务组「${node.title}」`, 'ok');
+    } catch {
+      notify('已复制到应用剪贴板（浏览器未授权系统剪贴板）', 'ok');
+    }
+  }, [notify, selectedNodeId, state]);
+
+  const pasteNode = useCallback(async () => {
+    let payload = clipboardRef.current;
+    if (!payload) {
+      try {
+        const text = await navigator.clipboard.readText();
+        const prefix = text.startsWith('DEVATLAS-NODE/1:')
+          ? 'DEVATLAS-NODE/1:'
+          : text.startsWith('HQ-SDE-NODE/1:')
+            ? 'HQ-SDE-NODE/1:'
+            : null;
+        if (prefix) payload = JSON.parse(text.slice(prefix.length));
+      } catch {}
+    }
+    if (!payload || !payload.title) {
+      notify('剪贴板里没有可粘贴的任务组');
+      return;
+    }
+    try {
+      const node = await api.createNode({
+        ...payload,
+        title: `${payload.title} 副本`,
+        x: (Number(payload.x) || 0) + 52,
+        y: (Number(payload.y) || 0) + 52,
+      });
+      setSelectedNodeId(node.id);
+      setInspectorOpen(true);
+      notify(`已粘贴任务组「${node.title}」`, 'ok');
+    } catch (error) {
+      notify(error.message);
+    }
+  }, [notify]);
+
+  const openAI = useCallback(
+    (mode, target = null) => {
+      if (!hasAnyAiCli) {
+        setCliSetupOpen(true);
+        notify('请先安装至少一个 AI CLI 工具再使用 AI 生成', 'info');
+        return;
+      }
+      setAiMode(mode);
+      setAiTarget(target);
+      setAiOpen(true);
+    },
+    [hasAnyAiCli, notify]
+  );
+
+  const generateAI = useCallback(
+    async (prompt) => {
+      setAiBusy(true);
+      try {
+        const result = await api.generateAI({
+          kind: aiMode,
+          prompt,
+          nodeId: aiTarget?.id,
+        });
+        if (aiMode === 'task' && aiTarget) {
+          await api.updateNode(aiTarget.id, { taskCard: result.taskCard });
+          notify('任务卡已由 AI 补全', 'ok');
+          setInspectorOpen(true);
+        } else {
+          const anchor = aiTarget || (state?.nodes || []).find((node) => node.id === selectedNodeId);
+          const node = await api.createNode({
+            title: result.title,
+            subtitle: result.subtitle,
+            color: result.color,
+            taskCard: result.taskCard,
+            conversations: [],
+            x: (anchor?.x || 0) + 40,
+            y: (anchor?.y || 0) + 330,
+          });
+          setSelectedNodeId(node.id);
+          setInspectorOpen(true);
+          notify(`AI 已生成任务组「${node.title}」`, 'ok');
+        }
+        setAiOpen(false);
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setAiBusy(false);
+      }
+    },
+    [aiMode, aiTarget, notify, selectedNodeId, state]
+  );
+
+  const showContext = useCallback(
+    async (nodeId, convId) => {
+      try {
+        const result = await api.getContext(nodeId, convId);
+        setContextText(result.context);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const fetchWorkdoc = useCallback(async (mode, nodeId) => {
+    const data = mode === 'global' ? await api.getGlobalWorkdoc() : await api.getWorkdoc(nodeId);
+    setDocData(data);
+    return data;
+  }, []);
+
+  const openWorkdoc = useCallback(
+    async (nodeId, mode = 'task') => {
+      setDocMode(mode);
+      setDocNodeId(nodeId);
+      setDocOpen(true);
+      setDocData(null);
+      try {
+        await fetchWorkdoc(mode, nodeId);
+      } catch (error) {
+        setDocData({ content: '', error: error.message });
+      }
+    },
+    [fetchWorkdoc]
+  );
+
+  const reloadWorkdoc = useCallback(async () => {
+    try {
+      await fetchWorkdoc(docMode, docNodeId);
+    } catch (error) {
+      notify(error.message);
+    }
+  }, [docMode, docNodeId, fetchWorkdoc, notify]);
+
+  const saveWorkdoc = useCallback(
+    async (content) => {
+      try {
+        setDocBusy(true);
+        const result =
+          docMode === 'global'
+            ? await api.saveGlobalWorkdoc(content)
+            : await api.saveWorkdoc(docNodeId, content);
+        setDocData(result);
+        notify('工作文档已保存', 'ok');
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setDocBusy(false);
+      }
+    },
+    [docMode, docNodeId, notify]
+  );
+
+  const initWorkdoc = useCallback(async () => {
+    if (!docNodeId) return;
+    try {
+      setDocBusy(true);
+      const baseline = docData?.content || '';
+      await api.initWorkdoc(docNodeId);
+      let latest = null;
+      for (let attempt = 0; attempt < 12; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 1500));
+        latest = await api.getWorkdoc(docNodeId);
+        setDocData(latest);
+        const text = latest.content || '';
+        if (text !== baseline && text.trim().startsWith('#') && !/DSML|invoke name/.test(text)) break;
+      }
+      notify('工作文档已重新初始化', 'ok');
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setDocBusy(false);
+    }
+  }, [docData?.content, docNodeId, notify]);
+
+  useEffect(() => {
+    const onKey = (event) => {
+      const target = event.target;
+      if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      if (!(event.ctrlKey || event.metaKey)) return;
+      const key = event.key.toLowerCase();
+      if (key === 'c') {
+        event.preventDefault();
+        copyNode();
+      }
+      if (key === 'v') {
+        event.preventDefault();
+        pasteNode();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [copyNode, pasteNode]);
+
+  const moveNode = useCallback((nodeId, position) => {
+    api
+      .updateNode(nodeId, { x: Math.round(position.x), y: Math.round(position.y) })
+      .catch(() => {});
+  }, []);
+
+  const connectNodes = useCallback(
+    async (source, target) => {
+      if (!source || !target || source === target) return;
+      try {
+        await api.addEdge(source, target);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const deleteEdge = useCallback(
+    async (edgeId) => {
+      try {
+        await api.deleteEdge(edgeId);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const updateEdge = useCallback(
+    async (edgeId, source, target) => {
+      if (!source || !target || source === target) return;
+      try {
+        await api.updateEdge(edgeId, source, target);
+        notify('连线已更新', 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  /* ---------------- 主画布 Chat → Chat A2A 电路流控 ---------------- */
+  const createFlowLink = useCallback(
+    async (sourceConvId, targetConvId) => {
+      if (!sourceConvId || !targetConvId) return false;
+      if (sourceConvId === targetConvId) {
+        notify('不能把流控连线连接到同一个对话', 'error');
+        return false;
+      }
+      try {
+        await api.addConvLink({ sourceConvId, targetConvId, kind: 'flow' });
+        notify('已建立 Chat A2A 电路流控连线，点击连线上的「▶激活」开始等待上游', 'ok');
+        return true;
+      } catch (error) {
+        notify(error?.message || '建立 A2A 流控连线失败', 'error');
+        return false;
+      }
+    },
+    [notify]
+  );
+
+  const activateFlowLink = useCallback(
+    async (linkId) => {
+      if (!linkId) return false;
+      try {
+        await api.activateFlowLink(linkId);
+        notify('已激活 A2A 电路流控，等待上游完成后自动传输', 'ok');
+        return true;
+      } catch (error) {
+        notify(error?.message || '激活流控失败', 'error');
+        return false;
+      }
+    },
+    [notify]
+  );
+
+  const deactivateFlowLink = useCallback(
+    async (linkId) => {
+      if (!linkId) return false;
+      try {
+        await api.deactivateFlowLink(linkId);
+        notify('已停用 A2A 流控连线', 'ok');
+        return true;
+      } catch (error) {
+        notify(error?.message || '停用流控失败', 'error');
+        return false;
+      }
+    },
+    [notify]
+  );
+
+  const updateFlowLink = useCallback(
+    async (linkId, patch) => {
+      if (!linkId) return false;
+      try {
+        await api.updateConvLink(linkId, patch);
+        notify('A2A 流控指令已保存', 'ok');
+        return true;
+      } catch (error) {
+        notify(error?.message || '保存流控指令失败', 'error');
+        return false;
+      }
+    },
+    [notify]
+  );
+
+  const deleteFlowLink = useCallback(
+    async (linkId) => {
+      if (!linkId) return false;
+      try {
+        await api.deleteConvLink(linkId);
+        notify('已删除 A2A 流控连线', 'ok');
+        return true;
+      } catch (error) {
+        notify(error?.message || '删除流控连线失败', 'error');
+        return false;
+      }
+    },
+    [notify]
+  );
+
+  const toggleDock = useCallback(() => {
+    if (dockOpen) {
+      setDockOpen(false);
+      return;
+    }
+    if (activeConvId) {
+      setDockOpen(true);
+      return;
+    }
+    const firstLive = (state?.nodes || [])
+      .flatMap((node) => (node.conversations || []).map((conv) => ({ node, conv })))
+      .find((item) => isLive(item.conv.status));
+    if (firstLive) {
+      openConv(firstLive.node.id, firstLive.conv.id);
+    } else {
+      notify('先点击一个对话，再打开终端');
+    }
+  }, [activeConvId, dockOpen, notify, openConv, state]);
+
+  if (!state) {
+    return (
+      <div className="boot-screen">
+        <div className="boot-logo">DA</div>
+        {loadError ? (
+          <>
+            <h1>无法连接 DevAtlas 服务</h1>
+            <p>{loadError}</p>
+            <button className="btn primary" onClick={refresh}>
+              重试
+            </button>
+            <code>npm run dev</code>
+          </>
+        ) : (
+          <>
+            <h1>正在载入开发图谱…</h1>
+            <div className="spinner" />
+          </>
+        )}
+      </div>
+    );
+  }
+
+  const root = state.project?.root || '';
+  const rootShort = root.split(/[\\/]/).filter(Boolean).slice(-2).join('/');
+  // 全屏时画布被整块遮住，后台终端托盘不应再按 1/3 高度上浮。
+  const roadmapOffset = roadmapOpen && !roadmapFullscreen ? `${Math.max(170, roadmapHeight)}px` : '0px';
+  const roadmapDefaultHeight = defaultRoadmapHeight();
+
+  return (
+    <div className="app" style={{ '--roadmap-offset': roadmapOffset }}>
+      <header className="topbar">
+        <div className="brand">
+          <div className="brand-mark">
+            <i />
+            <i />
+            <i />
+            <i />
+          </div>
+          <div className="brand-text">
+            <strong>DevAtlas</strong>
+            <span>开发图谱 · AGENT ATLAS</span>
+          </div>
+        </div>
+
+        <div className="project-chip" title={root}>
+          <span className="chip-dot" />
+          <strong>{state.project?.name || 'DevAtlas'}</strong>
+          <code>{rootShort}</code>
+        </div>
+
+        <div className="top-spacer" />
+
+        <div className={`conn ${connected ? 'on' : 'off'}`}>
+          <i />
+          {connected ? '本地服务已连接' : '服务连接中断'}
+        </div>
+
+        <div className={`claude-chip ${claude?.found ? 'ok' : 'bad'}`} title={claude?.cli || claude?.hint}>
+          <span>Claude Code</span>
+          <strong>{claude?.found ? claude.version?.replace('Claude Code ', '') || 'ready' : 'not found'}</strong>
+        </div>
+
+        <div className="top-actions">
+          <button className="btn tiny" onClick={() => openWorkdoc(null, 'global')} title="项目级工作文档，所有任务组共享">
+            ▤ 全局文档
+          </button>
+          <button className="btn tiny ai-btn" onClick={() => openAI('group')} title="用 Claude Code 生成一个任务组">
+            ✦ AI 生成
+          </button>
+          <button className="btn tiny" onClick={() => addNode({ x: 180, y: 160 })}>
+            + 任务组
+          </button>
+          <button className={`btn tiny terminal-toggle ${dockOpen ? 'active' : ''}`} onClick={toggleDock}>
+            终端
+            {runningCount > 0 && <span className="run-badge">{runningCount}</span>}
+          </button>
+          <button
+            className={`icon-btn ${inspectorOpen ? 'active' : ''}`}
+            title="详情面板"
+            onClick={() => setInspectorOpen((value) => !value)}
+          >
+            ◧
+          </button>
+          <button className="icon-btn" title="设置" onClick={() => setSettingsOpen(true)}>
+            ⚙
+          </button>
+        </div>
+      </header>
+
+      <div
+        className={`app-body ${roadmapOpen ? '' : 'roadmap-hidden'}`}
+        style={{ '--roadmap-offset': roadmapOffset }}
+      >
+        <main className="workspace">
+        <ReactFlowProvider>
+          <div className="canvas-wrap">
+            <Canvas
+              state={state}
+              selectedNodeId={selectedNodeId}
+              activeConvId={activeConvId}
+              clis={clis}
+              selectedCli={selectedCli}
+              onSelectCli={selectCli}
+              onSelectNode={setSelectedNodeId}
+              onOpenConv={openConv}
+              onAddConversation={addConversation}
+              onDeleteConversation={deleteConversation}
+              onExtractContext={extractContextToClipboard}
+              onSetConvMode={setConvMode}
+              busy={busy}
+              onRestartConv={restartConv}
+              onStopConv={stopConv}
+              onCreateNode={addNode}
+              onDeleteNode={deleteNode}
+              onDuplicateNode={duplicateNode}
+              onMoveNode={moveNode}
+              onConnect={connectNodes}
+              onDeleteEdge={deleteEdge}
+              onUpdateEdge={updateEdge}
+              flowState={flowState}
+              onNotify={notify}
+              onCreateFlowLink={createFlowLink}
+              onActivateFlow={activateFlowLink}
+              onDeactivateFlow={deactivateFlowLink}
+              onUpdateFlowLink={updateFlowLink}
+              onDeleteFlowLink={deleteFlowLink}
+              onOpenWorkdoc={(nodeId) => openWorkdoc(nodeId, 'task')}
+              notifications={notifications}
+              notifOpen={notifOpen}
+              onToggleNotifOpen={toggleNotifOpen}
+              onOpenNotification={openNotification}
+              onJumpNotification={openConvFromNotification}
+              onDismissNotification={dismissNotification}
+              onClearNotifications={clearNotifications}
+              todos={state.todos || []}
+              todoGroups={state.todoGroups || []}
+              todoOpen={todoOpen}
+              onToggleTodoOpen={toggleTodoOpen}
+              onAddTodo={addTodo}
+              onMoveTodo={moveTodo}
+              onToggleTodo={toggleTodo}
+              onUpdateTodo={updateTodo}
+              onDeleteTodo={deleteTodo}
+              onReorderTodo={reorderTodo}
+              onClearDoneTodos={clearDoneTodos}
+              onAddTodoGroup={addTodoGroup}
+              onRenameTodoGroup={renameTodoGroup}
+              onDeleteTodoGroup={deleteTodoGroup}
+            />
+          </div>
+        </ReactFlowProvider>
+        {inspectorOpen && (
+          <Inspector
+            state={state}
+            node={selectedNode}
+            claude={claude}
+            clis={clis}
+            selectedCli={selectedCli}
+            onSelectCli={selectCli}
+            onSaveNode={saveNode}
+            onAddConversation={addConversation}
+            onOpenConv={openConv}
+            onDeleteConversation={deleteConversation}
+            onRenameConversation={renameConversation}
+            onDeleteNode={deleteNode}
+            onDuplicateNode={duplicateNode}
+            onAIGenerate={openAI}
+            onShowContext={showContext}
+            onOpenWorkdoc={openWorkdoc}
+            onOpenGlobalDoc={() => openWorkdoc(null, 'global')}
+            onOpenFolder={openFolder}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        )}
+        </main>
+
+        {roadmapOpen ? (
+          <RoadmapDrawer
+            runs={timelineRuns}
+            nodes={state.nodes || []}
+            height={roadmapHeight}
+            defaultHeight={roadmapDefaultHeight}
+            fullscreen={roadmapFullscreen}
+            onHeightChange={setRoadmapHeight}
+            onHeightCommit={commitRoadmapHeight}
+            onToggleFullscreen={setRoadmapFullscreen}
+            onClose={hideRoadmap}
+            onOpenConv={openConv}
+            onSelectNode={setSelectedNodeId}
+          />
+        ) : (
+          <button
+            className="roadmap-launcher"
+            title="展开底部执行历史甘特图 Roadmap（默认 1/3 高度，可拖拽至全屏）"
+            onClick={showRoadmap}
+          >
+            <span className="roadmap-launcher-mark">▤</span>
+            <span>执行历史 Roadmap</span>
+            {timelineActiveCount > 0 && <i className="roadmap-launcher-dot" />}
+            {timelineRuns.length > 0 && (
+              <span className="roadmap-launcher-count">{timelineRuns.length}</span>
+            )}
+          </button>
+        )}
+      </div>
+
+      {dockOpen && active && (
+        <TerminalDock
+          state={state}
+          node={active.node}
+          conv={active.conv}
+          clis={clis}
+          selectedCli={selectedCli}
+          onSelectCli={selectCli}
+          epoch={epoch}
+          busy={busy}
+          handoffLocks={handoffLocks}
+          flowState={flowState}
+          onNotify={notify}
+          onClose={() => setDockOpen(false)}
+          onSwitchConv={openConv}
+          onStart={start}
+          onStop={stop}
+          onRestart={restart}
+          onReset={reset}
+          onStartConv={startConv}
+          onStopConv={stopConv}
+          onRestartConv={restartConv}
+          onCreateConv={createConv}
+          onSetConvMode={setConvMode}
+          onOpenFolder={() => openFolder(active.conv.id)}
+        />
+      )}
+
+      {!dockOpen && runningCount > 0 && (
+        <button className="terminal-tray" onClick={toggleDock}>
+          <span className="pulse" />
+          {runningCount} 个 Claude Code 终端在后台运行
+          <span>点此展开</span>
+        </button>
+      )}
+
+      <SettingsDialog
+        open={settingsOpen}
+        state={state}
+        claude={claude}
+        onClose={() => setSettingsOpen(false)}
+        onClaudeChange={setClaude}
+        onSaved={refresh}
+      />
+
+      <CliSetupSuggestionModal
+        open={cliSetupOpen}
+        clis={clis}
+        rechecking={cliRechecking}
+        onRecheck={recheckClis}
+        onUseBash={() => {
+          selectCli('shell');
+          setCliSetupOpen(false);
+          notify('已切换为 Bash 终端，可直接开终端使用或安装 CLI', 'ok');
+        }}
+        onClose={() => setCliSetupOpen(false)}
+      />
+
+      {aiOpen && (
+        <AIGenerateModal
+          mode={aiMode}
+          node={aiTarget}
+          busy={aiBusy}
+          onClose={() => {
+            if (!aiBusy) setAiOpen(false);
+          }}
+          onGenerate={generateAI}
+        />
+      )}
+
+      <WorkdocModal
+        open={docOpen}
+        mode={docMode}
+        node={(state?.nodes || []).find((node) => node.id === docNodeId) || null}
+        doc={docData}
+        busy={docBusy}
+        onClose={() => {
+          if (!docBusy) setDocOpen(false);
+        }}
+        onReload={reloadWorkdoc}
+        onSave={saveWorkdoc}
+        onInit={initWorkdoc}
+      />
+
+      {contextText && (
+        <div className="modal-backdrop" onMouseDown={() => setContextText('')}>
+          <div className="modal context-modal" onMouseDown={(event) => event.stopPropagation()}>
+            <header className="modal-head">
+              <div>
+                <span className="modal-kicker">CONTEXT · 注入到 Claude Code</span>
+                <h2>本次会话的上下文</h2>
+              </div>
+              <button className="icon-btn" onClick={() => setContextText('')}>
+                ✕
+              </button>
+            </header>
+            <div className="modal-body">
+              <p className="modal-note">
+                每次启动终端都会通过 <code>--append-system-prompt</code> 注入这份内容，同时保存到
+                <code>data/context/&lt;对话 id&gt;.md</code>。
+              </p>
+              <pre className="context-pre">{contextText}</pre>
+            </div>
+            <footer className="modal-foot">
+              <button
+                className="btn"
+                onClick={async () => {
+                  try {
+                    await navigator.clipboard.writeText(contextText);
+                    notify('上下文已复制', 'ok');
+                  } catch {
+                    notify('浏览器未授权剪贴板');
+                  }
+                }}
+              >
+                复制
+              </button>
+              <button className="btn primary" onClick={() => setContextText('')}>
+                关闭
+              </button>
+            </footer>
+          </div>
+        </div>
+      )}
+
+      <NotificationModal
+        notification={previewNotif}
+        onClose={() => setPreviewNotif(null)}
+        onOpen={openConvFromNotification}
+      />
+
+      {toast && (
+        <div className={`toast ${toast.tone}`} onMouseDown={() => setToast(null)}>
+          {toast.message}
+        </div>
+      )}
+    </div>
+  );
+}

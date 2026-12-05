@@ -1,0 +1,189 @@
+async function request(url, options = {}) {
+  const init = {
+    headers: { 'Content-Type': 'application/json' },
+    ...options,
+  };
+  if (init.body !== undefined && typeof init.body !== 'string') {
+    init.body = JSON.stringify(init.body);
+  }
+  const response = await fetch(url, init);
+  const text = await response.text();
+  let data = null;
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = text;
+    }
+  }
+  if (!response.ok) {
+    const message = (data && data.error) || (typeof data === 'string' ? data : '') || `请求失败 (${response.status})`;
+    throw new Error(message);
+  }
+  return data;
+}
+
+// 固定的 CLI 顺序；下拉框与徽标共用这份元数据，保证全站文案一致。
+// `shell` 是本机 Bash 终端，不参与 AI 生成/命名/总结。
+export const CLI_OPTIONS = [
+  { id: 'claude', label: 'Claude Code', short: 'CC', kicker: 'CLAUDE CODE', isAiCli: true },
+  { id: 'agy', label: 'Antigravity (agy)', short: 'AGY', kicker: 'ANTIGRAVITY CLI', isAiCli: true },
+  { id: 'codex', label: 'Codex', short: 'CDX', kicker: 'CODEX CLI', isAiCli: true },
+  { id: 'shell', label: 'Bash 终端', short: 'SH', kicker: 'BASH SHELL', isAiCli: false },
+];
+
+const CLI_META = {
+  claude: { id: 'claude', label: 'Claude Code', short: 'CC', kicker: 'CLAUDE CODE', isAiCli: true },
+  agy: { id: 'agy', label: 'Antigravity CLI', short: 'AGY', kicker: 'ANTIGRAVITY CLI', isAiCli: true },
+  codex: { id: 'codex', label: 'Codex CLI', short: 'CDX', kicker: 'CODEX CLI', isAiCli: true },
+  shell: { id: 'shell', label: 'Bash 终端', short: 'SH', kicker: 'BASH SHELL', isAiCli: false },
+};
+
+export function isValidCliType(value) {
+  return CLI_OPTIONS.some((option) => option.id === value);
+}
+
+export function cliMeta(cliType) {
+  return CLI_META[cliType] || CLI_META.claude;
+}
+
+function cliEntry(clis, id) {
+  if (!clis) return null;
+  if (Array.isArray(clis)) return clis.find((item) => item && item.id === id) || null;
+  // /api/clis 的新格式是 { list, byId, hasAnyAiCli }，优先读取 byId。
+  if (clis.byId && typeof clis.byId === 'object') return clis.byId[id] || null;
+  return clis[id] || null;
+}
+
+// 端点缺失或未上报时按「已安装」处理，只在明确 found === false 时提示未安装。
+export function cliFound(clis, id) {
+  const entry = cliEntry(clis, id);
+  return !entry || entry.found !== false;
+}
+
+export function cliOptionLabel(option, clis) {
+  // Bash 终端是本机能力，只有后端明确上报 shell 未安装时才标注。
+  if (option.id === 'shell') {
+    return clis?.byId?.shell?.found === false ? `${option.label}（未安装）` : option.label;
+  }
+  return cliFound(clis, option.id) ? option.label : `${option.label}（未安装）`;
+}
+
+export const api = {
+  getState: () => request('/api/state'),
+  getClaude: (recheck = false) => request(`/api/claude${recheck ? '?recheck=1' : ''}`),
+  getClis: (recheck = false) => request(`/api/clis${recheck ? '?recheck=1' : ''}`),
+  createNode: (payload) => request('/api/nodes', { method: 'POST', body: payload }),
+  updateNode: (id, payload) => request(`/api/nodes/${id}`, { method: 'PATCH', body: payload }),
+  deleteNode: (id) => request(`/api/nodes/${id}`, { method: 'DELETE' }),
+  duplicateNode: (id) => request(`/api/nodes/${id}/duplicate`, { method: 'POST' }),
+  getContext: (nodeId, convId) =>
+    request(`/api/nodes/${nodeId}/context${convId ? `?convId=${encodeURIComponent(convId)}` : ''}`),
+  generateAI: (payload) => request('/api/ai/generate', { method: 'POST', body: payload }),
+  getWorkdoc: (nodeId) => request(`/api/nodes/${nodeId}/workdoc`),
+  saveWorkdoc: (nodeId, content) =>
+    request(`/api/nodes/${nodeId}/workdoc`, { method: 'PUT', body: { content } }),
+  initWorkdoc: (nodeId) =>
+    request(`/api/nodes/${nodeId}/workdoc/init`, { method: 'POST', body: { force: true } }),
+  getGlobalWorkdoc: () => request('/api/workdoc/global'),
+  saveGlobalWorkdoc: (content) =>
+    request('/api/workdoc/global', { method: 'PUT', body: { content } }),
+  addConversation: (nodeId, title, extra = {}) =>
+    request('/api/conversations', { method: 'POST', body: { nodeId, title, ...extra } }),
+  updateConversation: (id, payload) =>
+    request(`/api/conversations/${id}`, { method: 'PATCH', body: payload }),
+  deleteConversation: (id) => request(`/api/conversations/${id}`, { method: 'DELETE' }),
+  firstMessage: (id) => request(`/api/conversations/${id}/first-message`),
+  startConversation: (id, cols, rows) =>
+    request(`/api/conversations/${id}/start`, { method: 'POST', body: { cols, rows } }),
+  restartConversation: (id, cols, rows) =>
+    request(`/api/conversations/${id}/restart`, { method: 'POST', body: { cols, rows } }),
+  stopConversation: (id) => request(`/api/conversations/${id}/stop`, { method: 'POST' }),
+  resetConversation: (id) => request(`/api/conversations/${id}/reset`, { method: 'POST' }),
+  listImages: (convId) => request(`/api/conversations/${encodeURIComponent(convId)}/images`),
+  uploadImage: async (convId, file) => {
+    // 图片以原始二进制上传：不能走 request()，否则 body 会被 JSON.stringify。
+    const response = await fetch(`/api/conversations/${encodeURIComponent(convId)}/images`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-Image-Name': encodeURIComponent(file.name || 'clipboard.png'),
+      },
+      body: file,
+    });
+    let data = null;
+    const text = await response.text();
+    if (text) {
+      try {
+        data = JSON.parse(text);
+      } catch {
+        data = null;
+      }
+    }
+    if (!response.ok) {
+      throw new Error(data?.error || `图片上传失败 (${response.status})`);
+    }
+    return data;
+  },
+  deleteImage: (convId, imageId) =>
+    request(
+      `/api/conversations/${encodeURIComponent(convId)}/images/${encodeURIComponent(imageId)}`,
+      { method: 'DELETE' },
+    ),
+  clearImages: (convId) =>
+    request(`/api/conversations/${encodeURIComponent(convId)}/images`, { method: 'DELETE' }),
+  extractContext: (convId, prompt = '', options = {}) =>
+    request(`/api/conversations/${convId}/extract-context`, {
+      method: 'POST',
+      body: { prompt, ...options },
+    }),
+  listConvLinks: () => request('/api/conv-links'),
+  addConvLink: (payload) => request('/api/conv-links', { method: 'POST', body: payload }),
+  updateConvLink: (id, payload) =>
+    request(`/api/conv-links/${id}`, { method: 'PATCH', body: payload }),
+  deleteConvLink: (id) => request(`/api/conv-links/${id}`, { method: 'DELETE' }),
+  deliverConvLinks: (targetConvId) =>
+    request(`/api/conv-links/deliver/${targetConvId}`, { method: 'POST' }),
+  verifyConvLinks: () => request('/api/conv-links/verify', { method: 'POST' }),
+  // 聊天级 A2A 流控（集成电路连线）：全局遥测 + 单条连线激活/停用 + 恢复队列。
+  getFlowState: () => request('/api/flow/state'),
+  activateFlowLink: (id) => request(`/api/flow/links/${id}/activate`, { method: 'POST' }),
+  deactivateFlowLink: (id) => request(`/api/flow/links/${id}/deactivate`, { method: 'POST' }),
+  resumeFlowTarget: (convId) =>
+    request(`/api/flow/targets/${convId}/resume`, { method: 'POST' }),
+  saveMultiCanvas: (workspaceId, nodes) => {
+    // 兼容旧调用：saveMultiCanvas(nodes)
+    if (nodes === undefined && workspaceId && typeof workspaceId === 'object') {
+      return request('/api/multi-canvas', { method: 'PATCH', body: { nodes: workspaceId } });
+    }
+    return request('/api/multi-canvas', { method: 'PATCH', body: { workspaceId, nodes } });
+  },
+  addTodo: (text, groupId) => request('/api/todos', { method: 'POST', body: { text, groupId } }),
+  updateTodo: (id, payload) => request(`/api/todos/${id}`, { method: 'PATCH', body: payload }),
+  moveTodo: (id, groupId, beforeId) =>
+    request(`/api/todos/${id}/move`, { method: 'POST', body: { groupId, beforeId } }),
+  deleteTodo: (id) => request(`/api/todos/${id}`, { method: 'DELETE' }),
+  reorderTodos: (ids, groupId) =>
+    request('/api/todos/order', { method: 'PATCH', body: { ids, groupId } }),
+  clearDoneTodos: (groupId) =>
+    request(`/api/todos/done${groupId ? `?groupId=${encodeURIComponent(groupId)}` : ''}`, {
+      method: 'DELETE',
+    }),
+  addTodoGroup: (title) => request('/api/todo-groups', { method: 'POST', body: { title } }),
+  updateTodoGroup: (id, payload) =>
+    request(`/api/todo-groups/${id}`, { method: 'PATCH', body: payload }),
+  deleteTodoGroup: (id) => request(`/api/todo-groups/${id}`, { method: 'DELETE' }),
+  addEdge: (source, target) => request('/api/edges', { method: 'POST', body: { source, target } }),  updateEdge: (id, source, target) =>
+    request(`/api/edges/${id}`, { method: 'PATCH', body: { source, target } }),
+  deleteEdge: (id) => request(`/api/edges/${id}`, { method: 'DELETE' }),
+  saveViewport: (viewport) => request('/api/viewport', { method: 'PATCH', body: viewport }),
+  saveSettings: (payload) => request('/api/settings', { method: 'PATCH', body: payload }),
+  openFolder: (convId) => request('/api/open-folder', { method: 'POST', body: { convId } }),
+  // 执行历史时间轴（底部 Roadmap 甘特图）：全量拉取与手动补记一次操作。
+  getTimeline: () => request('/api/timeline'),
+  addTimelineRun: (payload) => request('/api/timeline/runs', { method: 'POST', body: payload }),
+  getNotifications: () => request('/api/notifications'),
+  markNotificationRead: (id) => request(`/api/notifications/${id}/read`, { method: 'POST' }),
+  dismissNotification: (id) => request(`/api/notifications/${id}`, { method: 'DELETE' }),
+  clearNotifications: () => request('/api/notifications', { method: 'DELETE' }),
+};

@@ -1,0 +1,200 @@
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const store = require('../store');
+const workdoc = require('../workdoc');
+
+const PROMPT_RE = /[❯>›]|Try "|bypass permissions|Claude Code/i;
+
+/**
+ * Claude Code 交互式 PTY 会话策略。
+ * 负责启动参数 / 环境变量构造、就绪探测、粘贴投递与鉴权错误识别。
+ */
+class ClaudeSessionStrategy {
+  sanitizeName(value) {
+    return String(value || '')
+      .replace(/[\r\n\t"]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60);
+  }
+
+  buildStartSpec({
+    conv = {},
+    node = {},
+    cwd,
+    settings = {},
+    contextText = '',
+    snapshotFile = null,
+    resume = false,
+    info,
+  } = {}) {
+    if (!info || !info.found || !info.cli) {
+      throw new Error((info && info.hint) || '未找到 Claude Code CLI');
+    }
+
+    const rest = [];
+    if (conv.sessionId) {
+      if (resume) rest.push('--resume', conv.sessionId);
+      else rest.push('--session-id', conv.sessionId);
+    }
+    const name = this.sanitizeName(conv.title);
+    if (name) rest.push('--name', name);
+    if (settings.model) rest.push('--model', settings.model);
+    if (contextText) rest.push('--append-system-prompt', contextText);
+    if (settings.skipPermissions) {
+      rest.push('--dangerously-skip-permissions');
+    } else if (settings.permissionMode) {
+      rest.push('--permission-mode', settings.permissionMode);
+    }
+
+    // 会话级 settings：通过 Stop hook 上报通知。绝不改写 ~/.claude/settings.json。
+    if (conv.id) {
+      const settingsFile = this.hookSettingsFile(conv.id);
+      try {
+        fs.mkdirSync(store.CONTEXT_DIR, { recursive: true });
+        fs.writeFileSync(settingsFile, JSON.stringify(this.buildHookSettings(conv.id), null, 2), 'utf8');
+        rest.push('--settings', settingsFile);
+      } catch {
+        // 无法写入 settings 时仍继续启动，只是没有通知 hook。
+      }
+    }
+
+    const useNode = info.cli.endsWith('.js');
+    const file = useNode ? process.execPath : info.cli;
+    const args = useNode ? [info.cli, ...rest] : rest;
+
+    const env = { ...process.env };
+    delete env.NO_COLOR;
+    delete env.CLAUDE_CODE_ENTRYPOINT;
+    env.TERM = 'xterm-256color';
+    env.COLORTERM = 'truecolor';
+    env.FORCE_COLOR = '1';
+    // 经典渲染器会把完整对话留在终端原生 scrollback 里，滚动条可拖动；
+    // fullscreen/alternate screen 没有 scrollback，原生滚动条无法使用。
+    env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN = '1';
+    env.DEVATLAS_SERVER = process.env.DEVATLAS_SERVER || `http://127.0.0.1:${process.env.PORT || 5178}`;
+    env.DEVATLAS_CONV_ID = String(conv?.id || '');
+    env.DEVATLAS_CLI_TYPE = 'claude';
+    env.DEVATLAS_NODE_ID = node.id;
+    env.DEVATLAS_WORKDOC_FILE = path.join(store.DATA_DIR, node.workdoc || '');
+    env.DEVATLAS_GLOBAL_WORKDOC_FILE = workdoc.GLOBAL_FILE;
+    if (process.platform === 'darwin') {
+      // GUI 启动时 PATH 可能不含 Homebrew / 本地安装目录。
+      const extras = ['/opt/homebrew/bin', '/usr/local/bin', path.join(os.homedir(), '.local', 'bin')];
+      const parts = env.PATH ? env.PATH.split(path.delimiter) : [];
+      for (const dir of extras) {
+        if (!parts.includes(dir)) parts.push(dir);
+      }
+      env.PATH = parts.join(path.delimiter);
+      env.LANG = env.LANG || 'en_US.UTF-8';
+    }
+
+    return {
+      file,
+      args,
+      env,
+      cwd,
+      meta: {
+        snapshotFile: snapshotFile || null,
+        resume,
+        name,
+      },
+    };
+  }
+
+  hookSettingsFile(convId) {
+    return path.join(store.CONTEXT_DIR, `${String(convId)}.claude-settings.json`);
+  }
+
+  buildHookSettings(convId) {
+    const notifyScript = path
+      .join(__dirname, '..', 'cli', 'notify-hook.js')
+      .replace(/\\/g, '/');
+    const guardScript = path
+      .join(__dirname, '..', 'cli', 'flow-guard-hook.js')
+      .replace(/\\/g, '/');
+    const nodePath = String(process.execPath || 'node').replace(/\\/g, '/');
+    const command = `"${nodePath}" "${notifyScript}" --cli claude --conv "${String(convId)}"`;
+    const guardCommand = `"${nodePath}" "${guardScript}" --cli claude --conv "${String(convId)}"`;
+    return {
+      hooks: {
+        Stop: [
+          {
+            hooks: [
+              {
+                type: 'command',
+                command,
+                timeout: 10,
+              },
+            ],
+          },
+        ],
+        // 会话级 PreToolUse 护栏：A2A 流控 ask_human_only / 自我递归拦截。
+        PreToolUse: [
+          {
+            matcher: 'Write|Edit|MultiEdit|NotebookEdit|Bash',
+            hooks: [
+              {
+                type: 'command',
+                command: guardCommand,
+                timeout: 8,
+              },
+            ],
+          },
+        ],
+      },
+    };
+  }
+
+  cleanupConversation(convId) {
+    if (!convId) return;
+    try {
+      fs.rmSync(this.hookSettingsFile(convId), { force: true });
+    } catch {}
+  }
+
+  getReadyConfig() {
+    return {
+      minWarmupMs: 2200,
+      isReady: (snapshot) => PROMPT_RE.test(snapshot || ''),
+    };
+  }
+
+  formatHandoffInput(payload) {
+    const steps = [{ data: `${payload}\r`, delayMs: 0 }];
+    // Windows ConPTY 下，首次回车后偶发需要补一次回车才会提交，保留既有行为。
+    if (process.platform === 'win32') {
+      steps.push({ data: '\r', delayMs: 80, retryOnlyIfNotRunning: false });
+    }
+    return steps;
+  }
+
+  /**
+   * Claude Code 只识别绝对路径的图片；括号粘贴后原生渲染为 [Image #1]。
+   * 多张图必须分步粘贴（后续步骤延迟 120ms），且不能追加回车。
+   */
+  formatImageInput(filePaths, ctx) {
+    const list = Array.isArray(filePaths) ? filePaths : [filePaths];
+    return list
+      .filter((filePath) => filePath != null && String(filePath).trim())
+      .map((filePath, idx) => {
+        const resolved = path.resolve(String(filePath));
+        const quoted = /\s/.test(resolved) ? `"${resolved}"` : resolved;
+        return {
+          data: `\x1b[200~${quoted}\x1b[201~`,
+          delayMs: idx === 0 ? 0 : 120,
+        };
+      });
+  }
+
+  matchesAuthError(data) {
+    return /身份验证失败|authentication_error|invalid api key|401/i.test(String(data || ''));
+  }
+
+  getAuthNotice() {
+    return 'Claude Code 鉴权失败：请检查 ~/.claude/settings.json 里的 ANTHROPIC_AUTH_TOKEN 是否过期。';
+  }
+}
+
+module.exports = { ClaudeSessionStrategy };

@@ -1,0 +1,397 @@
+/* ContextExtractButton — 提取上下文胶囊 + 悬浮毛玻璃提示词输入框 */
+
+/* 组件自带盒模型，避免依赖全局 styles.css 的 * 规则。 */
+.ctx-extract-shell,
+.ctx-extract-shell *,
+.ctx-extract-shell *::before,
+.ctx-extract-shell *::after {
+  box-sizing: border-box;
+}
+
+.ctx-extract-shell {
+  --ctx-gold: #e8b45f;
+  --ctx-gold-soft: rgba(232, 180, 95, 0.34);
+  --ctx-gold-hot: rgba(232, 180, 95, 0.72);
+  --ctx-green: #6fcf97;
+  --ctx-green-text: #8fe3b3;
+  position: relative;
+  /* 自身宽度恒定为主按钮宽度：悬浮抽屉绝对定位，不占文档流。 */
+  display: inline-flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  z-index: 5;
+  overflow: visible;
+  height: 26px;
+  border: 1px solid var(--ctx-gold-soft);
+  border-radius: 8px;
+  background:
+    linear-gradient(180deg, rgba(232, 180, 95, 0.11), rgba(232, 180, 95, 0.02) 48%, rgba(4, 6, 10, 0.35)),
+    linear-gradient(180deg, rgba(18, 26, 37, 0.92), rgba(10, 14, 21, 0.92));
+  color: rgba(232, 180, 95, 0.9);
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  line-height: 1;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  vertical-align: middle;
+  backdrop-filter: blur(10px) saturate(1.15);
+  -webkit-backdrop-filter: blur(10px) saturate(1.15);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 231, 188, 0.06),
+    0 1px 2px rgba(0, 0, 0, 0.4);
+  transition:
+    border-color 180ms ease,
+    border-radius 180ms ease,
+    box-shadow 220ms ease,
+    color 180ms ease,
+    background 220ms ease;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.ctx-extract-shell:hover,
+.ctx-extract-shell:focus-within,
+.ctx-extract-shell.is-open {
+  border-color: var(--ctx-gold-hot);
+  color: #f0c780;
+  box-shadow:
+    0 0 0 1px rgba(232, 180, 95, 0.1),
+    0 0 18px rgba(232, 180, 95, 0.16),
+    inset 0 1px 0 rgba(255, 231, 188, 0.1);
+}
+
+/* 展开时主按钮右侧圆角归零，与右侧悬浮输入框严丝合缝。 */
+.ctx-extract-shell.is-open,
+.ctx-extract-shell.is-open:hover,
+.ctx-extract-shell.is-open:focus-within {
+  border-radius: 8px 0 0 8px;
+}
+
+/* ---------- 主按钮 ---------- */
+
+.ctx-extract-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  margin: 0;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px 0 0 7px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  cursor: pointer;
+  transition: background 160ms ease, color 160ms ease, border-radius 180ms ease;
+}
+
+.ctx-extract-btn:hover {
+  background: rgba(232, 180, 95, 0.09);
+  color: #f6d398;
+}
+
+.ctx-extract-btn:active {
+  background: rgba(232, 180, 95, 0.14);
+}
+
+.ctx-extract-btn:focus-visible {
+  outline: 1px solid rgba(232, 180, 95, 0.65);
+  outline-offset: -2px;
+}
+
+.ctx-extract-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 13px;
+  height: 13px;
+}
+
+.ctx-extract-glyph {
+  display: block;
+  width: 12px;
+  height: 12px;
+  filter: drop-shadow(0 0 4px rgba(232, 180, 95, 0.25));
+}
+
+.ctx-extract-label {
+  display: inline-block;
+}
+
+.ctx-extract-check {
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1;
+  color: var(--ctx-green-text);
+  text-shadow: 0 0 8px rgba(111, 207, 151, 0.5);
+  animation: ctx-check-in 200ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@keyframes ctx-check-in {
+  from {
+    transform: scale(0.55);
+    opacity: 0;
+  }
+  to {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.ctx-spin {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 1.5px solid rgba(232, 180, 95, 0.25);
+  border-top-color: var(--ctx-gold);
+  animation: ctx-spin 700ms linear infinite;
+}
+
+@keyframes ctx-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* ---------- 悬浮展开的输入区（绝对定位抽屉 · grid 0fr → 1fr） ---------- */
+
+/*
+ * 零布局抖动：抽屉完全脱离文档流，从主按钮右侧悬浮展开，
+ * 不占用标题栏宽度，因此 .dock-title 永远不会被挤压截断。
+ */
+.ctx-extract-reveal {
+  position: absolute;
+  left: calc(100% - 1px);
+  top: -1px;
+  bottom: -1px;
+  z-index: 60;
+  display: grid;
+  grid-template-columns: 0fr;
+  grid-template-rows: 1fr;
+  width: 196px;
+  overflow: hidden;
+  border: 1px solid rgba(232, 180, 95, 0.72);
+  border-left: none;
+  border-radius: 0 7px 7px 0;
+  background: rgba(16, 23, 34, 0.96);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 8px 6px 22px rgba(0, 0, 0, 0.55);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    grid-template-columns 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease;
+}
+
+.ctx-extract-shell.is-open .ctx-extract-reveal {
+  grid-template-columns: 1fr;
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.ctx-extract-field {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: linear-gradient(180deg, rgba(255, 236, 204, 0.035), rgba(255, 255, 255, 0.008));
+  opacity: 0;
+  transform: translateX(-5px);
+  transition:
+    opacity 150ms ease,
+    transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ctx-extract-shell.is-open .ctx-extract-field {
+  opacity: 1;
+  transform: translateX(0);
+}
+
+.ctx-extract-field:focus-within {
+  background: rgba(232, 180, 95, 0.045);
+}
+
+.ctx-extract-input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  margin: 0;
+  padding: 0 4px 0 9px;
+  border: 0;
+  background: transparent;
+  color: #e6ecf5;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  letter-spacing: 0.01em;
+  outline: none;
+  caret-color: var(--ctx-gold);
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.ctx-extract-input::placeholder {
+  color: rgba(147, 160, 180, 0.52);
+}
+
+.ctx-extract-input::selection {
+  background: rgba(232, 180, 95, 0.28);
+}
+
+.ctx-extract-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  margin: 0 5px 0 2px;
+  padding: 0;
+  border: 1px solid rgba(232, 180, 95, 0.2);
+  border-radius: 50%;
+  background: rgba(232, 180, 95, 0.15);
+  color: rgba(243, 205, 138, 0.92);
+  font-size: 12px;
+  line-height: 1;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+
+.ctx-extract-clear:hover {
+  background: rgba(232, 180, 95, 0.3);
+  border-color: rgba(232, 180, 95, 0.4);
+  color: #ffe0a6;
+  transform: scale(1.06);
+}
+
+.ctx-extract-clear:active {
+  transform: scale(0.94);
+}
+
+.ctx-extract-clear:focus-visible {
+  outline: 1px solid rgba(232, 180, 95, 0.6);
+  outline-offset: 1px;
+}
+
+/* ---------- 紧凑模式（复杂画布节点头部） ---------- */
+
+.ctx-extract-shell.is-compact {
+  height: 24px;
+  border-radius: 7px;
+  font-size: 10.5px;
+}
+
+.ctx-extract-shell.is-compact .ctx-extract-btn {
+  gap: 5px;
+  padding: 0 8px;
+  border-radius: 6px 0 0 6px;
+}
+
+.ctx-extract-shell.is-compact .ctx-extract-glyph {
+  width: 11px;
+  height: 11px;
+}
+
+.ctx-extract-shell.is-compact.is-open {
+  border-radius: 7px 0 0 7px;
+}
+
+.ctx-extract-shell.is-compact .ctx-extract-reveal {
+  width: 150px;
+  border-radius: 0 6px 6px 0;
+}
+
+.ctx-extract-shell.is-compact .ctx-extract-field {
+  width: 100%;
+}
+
+.ctx-extract-shell.is-compact .ctx-extract-input {
+  padding-left: 8px;
+  font-size: 10.5px;
+}
+
+/* ---------- 复制成功态 ---------- */
+
+.ctx-extract-shell.state-copied,
+.ctx-extract-shell.state-copied:hover,
+.ctx-extract-shell.state-copied:focus-within,
+.ctx-extract-shell.state-copied.is-open {
+  border-color: rgba(111, 207, 151, 0.62);
+  color: var(--ctx-green-text);
+  background:
+    linear-gradient(180deg, rgba(111, 207, 151, 0.12), rgba(111, 207, 151, 0.02) 52%, rgba(4, 6, 10, 0.32)),
+    linear-gradient(180deg, rgba(16, 30, 27, 0.9), rgba(10, 16, 15, 0.92));
+  box-shadow:
+    0 0 0 1px rgba(111, 207, 151, 0.08),
+    0 0 16px rgba(111, 207, 151, 0.16),
+    inset 0 1px 0 rgba(190, 255, 220, 0.08);
+}
+
+.ctx-extract-shell.state-copied .ctx-extract-btn {
+  color: var(--ctx-green-text);
+}
+
+.ctx-extract-shell.state-copied .ctx-extract-btn:hover {
+  background: rgba(111, 207, 151, 0.1);
+  color: #c5ffdd;
+}
+
+.ctx-extract-shell.state-copied .ctx-extract-reveal {
+  border-color: rgba(111, 207, 151, 0.45);
+}
+
+.ctx-extract-shell.state-copied .ctx-extract-field:focus-within {
+  background: rgba(111, 207, 151, 0.06);
+}
+
+.ctx-extract-shell.state-copied .ctx-extract-clear {
+  border-color: rgba(111, 207, 151, 0.22);
+  background: rgba(111, 207, 151, 0.14);
+  color: rgba(197, 255, 221, 0.92);
+}
+
+.ctx-extract-shell.state-copied .ctx-extract-clear:hover {
+  border-color: rgba(111, 207, 151, 0.44);
+  background: rgba(111, 207, 151, 0.26);
+  color: #e2ffef;
+}
+
+/* ---------- 提取中 ---------- */
+
+.ctx-extract-shell.state-loading {
+  color: rgba(232, 180, 95, 0.66);
+  cursor: progress;
+}
+
+.ctx-extract-shell.state-loading .ctx-extract-btn {
+  cursor: progress;
+}
+
+.ctx-extract-shell.state-loading .ctx-extract-btn:disabled {
+  opacity: 1;
+}
+
+.ctx-extract-shell.state-loading .ctx-extract-btn:hover {
+  background: transparent;
+  color: inherit;
+}
+
+/* ---------- 无障碍 ---------- */
+
+@media (prefers-reduced-motion: reduce) {
+  .ctx-extract-shell,
+  .ctx-extract-btn,
+  .ctx-extract-reveal,
+  .ctx-extract-field,
+  .ctx-extract-clear {
+    transition-duration: 0ms !important;
+  }
+
+  .ctx-spin,
+  .ctx-extract-check {
+    animation-duration: 0ms !important;
+  }
+}

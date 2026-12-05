@@ -1,0 +1,172 @@
+const ai = require('./ai');
+const { registry } = require('./cli/registry');
+const store = require('./store');
+const workdoc = require('./workdoc');
+
+const jobs = new Map();
+const FIELDS = ['discussed', 'steps', 'blocker', 'next'];
+
+function brief(value, max) {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, max);
+}
+
+function buildPrompt(node, conv, transcript, cliLabel = 'Claude Code') {
+  const card = node.taskCard || {};
+  let doc = '';
+  try {
+    doc = workdoc.read(node).content;
+  } catch {}
+  const taskDoc = brief(doc, 4000);
+  return [
+    `你是一个项目任务卡的维护者。请根据下面的 ${cliLabel} 会话记录，更新这个任务组的任务卡。`,
+    '',
+    `项目：${store.get().project?.name || 'DevAtlas'}`,
+    `任务组：${node.title}`,
+    `对话：${conv.title}`,
+    '',
+    '当前任务卡（JSON）：',
+    JSON.stringify(
+      {
+        why: card.why || '',
+        discussed: card.discussed || '',
+        steps: card.steps || '',
+        progress: card.progress || '',
+        blocker: card.blocker || '',
+        next: card.next || '',
+        percent: Number(card.percent) || 0,
+      },
+      null,
+      2
+    ),
+    taskDoc ? `\n任务工作文档（节选）：\n${taskDoc}` : '',
+    '',
+    '会话记录（用户需求）：',
+    brief(transcript.user, 9000) || '（无）',
+    '',
+    `会话记录（${cliLabel} 的回复/结论）：`,
+    brief(transcript.assistant, 9000) || '（无）',
+    '',
+    '要求：',
+    '1. 只根据记录里真实发生的内容总结，不要编造完成项。',
+    '2. summary 用 80–160 个中文字，说明这轮做了什么、结论是什么。',
+    '3. discussed / steps / blocker / next 是根据这轮结果更新后的任务卡字段；没有变化也要保留原意。',
+    '4. percent 是 0–100 的整数，根据真实完成度判断，不要虚报；如果只是讨论、没有落地，不要明显提高。',
+    '5. 只输出一个 JSON 对象，不要 Markdown 代码块，不要解释。',
+    '',
+    '输出格式：',
+    '{"summary":"...","discussed":"...","steps":"...","blocker":"...","next":"...","percent":0}',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+function mark(conv, patch) {
+  return store.updateConversation(conv.id, patch);
+}
+
+async function run(convId, { broadcast } = {}) {
+  const found = store.findConversation(convId);
+  if (!found) return { ok: false, error: '对话不存在' };
+  // Bash 终端没有 AI 对话记录，跳过总结且不标记 error、不弹错误提示。
+  if (found.conv.cliType === 'shell') return { ok: false, skipped: true };
+  const { node, conv } = found;
+  const sessionId = conv.sessionId;
+  const provider = registry.get(conv.cliType);
+  const transcript = provider.readTranscript(ptyCwd(node), sessionId, 12000);
+  const total = (transcript.user || '').length + (transcript.assistant || '').length;
+  if (!transcript.found || total < 8) {
+    mark(conv, {
+      summaryState: 'error',
+      summaryError: '本次会话没有足够可总结的对话记录',
+    });
+    broadcast?.({ type: 'state', state: store.get() });
+    broadcast?.({
+      type: 'notice',
+      level: 'info',
+      message: '这次没有产生可总结的对话，任务卡保持不变',
+    });
+    return { ok: false, error: '没有可总结的记录' };
+  }
+
+  mark(conv, { summaryState: 'summarizing', summaryError: '' });
+  broadcast?.({ type: 'state', state: store.get() });
+
+  try {
+    const settings = store.get().settings || {};
+    const res = await ai.runCli(buildPrompt(node, conv, transcript, provider.label), settings, {
+      cliType: conv.cliType,
+      cwd: ptyCwd(node),
+      timeoutMs: 120000,
+    });
+    const raw = ai.extractJSON(res.text || res.output);
+    const summary = brief(raw.summary, 600);
+    if (!summary) throw new Error('AI 没有返回 summary');
+
+    const card = { ...(node.taskCard || {}) };
+    for (const field of FIELDS) {
+      const value = brief(raw[field], 2000);
+      if (value) card[field] = value;
+      else if (field === 'blocker' && raw[field] === '') card[field] = '无';
+    }
+    const percent = Number(raw.percent);
+    if (Number.isFinite(percent)) {
+      card.percent = Math.max(0, Math.min(100, Math.round(percent)));
+    }
+    store.updateNode(node.id, { taskCard: card });
+    mark(conv, {
+      summaryState: 'done',
+      summary,
+      summaryAt: new Date().toISOString(),
+    });
+    store.saveNow();
+    broadcast?.({ type: 'state', state: store.get() });
+    broadcast?.({
+      type: 'notice',
+      level: 'success',
+      message: `任务卡已自动更新：${brief(summary, 42)}${summary.length > 42 ? '…' : ''}（进度 ${card.percent || 0}%）`,
+    });
+    return { ok: true, summary, percent: card.percent };
+  } catch (error) {
+    mark(conv, {
+      summaryState: 'error',
+      summaryError: brief(error.message, 400),
+    });
+    store.saveNow();
+    broadcast?.({ type: 'state', state: store.get() });
+    broadcast?.({
+      type: 'notice',
+      level: 'error',
+      message: `自动总结失败：${brief(error.message, 120)}`,
+    });
+    return { ok: false, error: error.message };
+  }
+}
+
+function ptyCwd(node) {
+  const root = store.get().project?.root || store.PROJECT_ROOT;
+  const cwd = String(node.cwd || '').trim();
+  if (!cwd) return root;
+  try {
+    const path = require('path');
+    return path.isAbsolute(cwd) ? cwd : path.resolve(root, cwd);
+  } catch {
+    return root;
+  }
+}
+
+function schedule(convId, { broadcast, delay = 1400 } = {}) {
+  const found = store.findConversation(convId);
+  if (found && found.conv.cliType === 'shell') return { ok: false, skipped: true };
+  if (jobs.has(convId)) return false;
+  jobs.set(convId, true);
+  setTimeout(async () => {
+    try {
+      await run(convId, { broadcast });
+    } finally {
+      jobs.delete(convId);
+    }
+  }, delay).unref();
+  return true;
+}
+
+module.exports = { schedule, run, buildPrompt };

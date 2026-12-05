@@ -1,0 +1,1442 @@
+const path = require('path');
+const fs = require('fs');
+const http = require('http');
+const crypto = require('crypto');
+const { spawn } = require('child_process');
+const express = require('express');
+const { WebSocketServer } = require('ws');
+const store = require('./store');
+const images = require('./images');
+const claude = require('./claude');
+const { registry, normalizeCliType, isValidCliType } = require('./cli/registry');
+const ai = require('./ai');
+const workdoc = require('./workdoc');
+const { buildContext, buildExtractPrompt, hasTranscript } = require('./context');
+const { createManager } = require('./pty');
+const { createNotificationManager } = require('./notifications');
+const { createHandoffManager } = require('./handoff');
+const { createFlowController } = require('./flow');
+const { createTimelineTracker, makeTimelineSnippet } = require('./timeline');
+const naming = require('./naming');
+const summary = require('./summary');
+
+const PORT = Number(process.env.PORT) || 5178;
+const HOST = process.env.HOST || '127.0.0.1';
+const PROD = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
+const DIST = path.join(store.ROOT, 'dist');
+
+function log(...args) {
+  console.log('[devatlas]', ...args);
+}
+
+function asyncRoute(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
+
+function asString(value, max = 2000) {
+  if (typeof value !== 'string') return '';
+  return value.slice(0, max);
+}
+
+function validColor(value) {
+  return typeof value === 'string' && /^#[0-9a-f]{6}$/i.test(value) ? value : undefined;
+}
+
+// x-image-name 头部可能经过 encodeURIComponent，解码失败时按原样使用。
+function decodeImageName(value) {
+  if (value == null) return '';
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return '';
+  try {
+    return decodeURIComponent(String(raw));
+  } catch {
+    return String(raw);
+  }
+}
+
+function taskCardInput(value) {
+  if (!value || typeof value !== 'object') return undefined;
+  const card = {};
+  for (const key of ['why', 'discussed', 'steps', 'progress', 'blocker', 'next']) {
+    if (value[key] !== undefined) card[key] = asString(value[key], 2000);
+  }
+  if (value.percent !== undefined) {
+    const percent = Number(value.percent);
+    card.percent = Number.isFinite(percent) ? Math.max(0, Math.min(100, Math.round(percent))) : 0;
+  }
+  return card;
+}
+
+async function main() {
+  store.init();
+  // 启动时清理不再活跃会话的上传目录与过期文件（尽力而为，绝不阻断启动）。
+  try {
+    const activeIds = new Set();
+    for (const node of store.get().nodes || []) {
+      for (const conv of node.conversations || []) {
+        if (conv && conv.id) activeIds.add(String(conv.id));
+      }
+    }
+    images.sweepExpired(activeIds);
+  } catch (error) {
+    console.error('[images] sweep failed:', error.message);
+  }
+  workdoc.ensureAll();
+  naming.backfill();
+
+  if (process.argv.includes('--check')) {
+    const state = store.get();
+    const all = registry.detectAll(state.settings, { projectRoot: state.project.root });
+    console.log(
+      JSON.stringify(
+        {
+          ok: all.list.some((cli) => cli.found),
+          hasAnyAiCli: all.hasAnyAiCli,
+          claude: all.byId.claude,
+          agy: all.byId.agy,
+          codex: all.byId.codex,
+          shell: all.byId.shell,
+          clis: all.list,
+          port: PORT,
+          root: state.project.root,
+          state: store.STATE_FILE,
+        },
+        null,
+        2
+      )
+    );
+    return;
+  }
+
+  const app = express();
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ noServer: true });
+
+  app.disable('x-powered-by');
+  app.use(express.json({ limit: '512kb' }));
+
+  function broadcast(message) {
+    const payload = JSON.stringify(message);
+    for (const client of wss.clients) {
+      if (client.readyState === 1) client.send(payload);
+    }
+  }
+
+  function broadcastTerminal(convId, message) {
+    const payload = JSON.stringify(message);
+    for (const client of wss.clients) {
+      if (client.readyState === 1 && client.attached && client.attached.has(convId)) {
+        client.send(payload);
+      }
+    }
+  }
+
+  let handoff = null;
+  let notifications = null;
+  let flow = null;
+  let timeline = null;
+  const pty = createManager({
+    broadcast,
+    broadcastTerminal,
+    onFirstPrompt: (convId, prompt) => naming.nameFromPrompt(convId, prompt),
+    onUserPrompt: (convId, line) => {
+      flow?.onUserPrompt(convId, line);
+      timeline?.beginRun({ convId, trigger: 'user', prompt: line });
+    },
+    onExit: (convId, exitCode) => timeline?.onPtyExit(convId, exitCode),
+    onIdle: (convId) => {
+      naming.start(convId);
+      handoff?.onConvIdle(convId);
+    },
+    onStart: (convId, meta) => {
+      handoff
+        ?.deliverPendingLinks(convId, { afterStart: true, resume: meta?.resume })
+        .catch((err) => {
+          console.error('[handoff] auto-deliver failed:', err.message);
+        });
+    },
+    onRunning: (convId) => {
+      handoff?.onConvRunning(convId);
+      flow?.onConvRunning(convId);
+    },
+    onReset: (convId) => {
+      handoff?.onSessionReset(convId);
+      flow?.onSessionReset(convId);
+    },
+    onAgentIdle: (convId) => notifications?.handleAgentIdle(convId),
+  });
+  notifications = createNotificationManager({
+    store,
+    registry,
+    pty,
+    broadcast,
+    onTurnComplete: (payload) => {
+      flow?.onConvTurnComplete(payload?.convId, payload);
+      timeline?.finishRun(payload?.convId, {
+        status: 'done',
+        prompt: payload?.lastUserPrompt,
+        result: payload?.assistantResult,
+        summary: payload?.snippet,
+      });
+    },
+  });
+  handoff = createHandoffManager({ pty, broadcast });
+  handoff.startPeriodicVerify(60000);
+  flow = createFlowController({
+    pty,
+    store,
+    registry,
+    handoff,
+    notifications,
+    broadcast,
+    onA2aDispatch: ({ convId, sourceTitle, instruction }) => {
+      timeline?.beginRun({
+        convId,
+        trigger: 'a2a',
+        prompt: instruction || 'A2A 接收上游报告（Hook 只读思考后向人类提问）',
+        a2aSourceTitle: sourceTitle,
+      });
+    },
+  });
+  timeline = createTimelineTracker({ store, pty, registry, broadcast });
+  timeline.backfillExisting();
+  naming.init({ broadcast });
+
+  // 每个任务组的文档初始化任务去重
+  const workdocJobs = new Map();
+
+  function syncNodeDoc(node) {
+    try {
+      workdoc.ensureSync(node);
+      workdoc.ensureGlobalSync();
+      workdoc
+        .appendGlobalIndex(node)
+        .catch((error) => console.error('[workdoc] global index failed:', error.message));
+    } catch (error) {
+      console.error('[workdoc] ensure failed:', error.message);
+    }
+  }
+
+  function scheduleWorkdocInit(nodeId, force = false) {
+    const node = store.findNode(nodeId);
+    if (!node) return;
+    syncNodeDoc(node);
+    if (workdocJobs.has(nodeId)) return;
+    if (!force && node.workdoc) {
+      const content = workdoc.read(node).content;
+      if (content.length > 320 && !content.includes('_待补充')) {
+        return;
+      }
+    }
+    const job = (async () => {
+      broadcast({ type: 'workdoc', nodeId, status: 'initializing' });
+      try {
+        const result = await workdoc.initializeWithAgent(node);
+        if (result && result.ok) {
+          broadcast({ type: 'workdoc', nodeId, status: 'ready' });
+        } else {
+          broadcast({ type: 'workdoc', nodeId, status: 'fallback', error: result?.error || 'AI 初始化失败' });
+        }
+      } catch (error) {
+        console.error('[workdoc] agent init failed:', error.message);
+        broadcast({ type: 'workdoc', nodeId, status: 'fallback', error: error.message });
+      } finally {
+        workdocJobs.delete(nodeId);
+      }
+    })();
+    workdocJobs.set(nodeId, job);
+  }
+
+  async function appendToDoc(node, section, text) {
+    const key = String(section || 'done').trim();
+    if (/^(todo|待办)/i.test(key)) return workdoc.addTodo(node, text);
+    if (/^(done|完成|已完成)/i.test(key)) return workdoc.appendDone(node, text);
+    if (/^(rule|rules|规则|决策)/i.test(key)) return workdoc.addRule(node, text);
+    return workdoc.writeSection(node, key, text);
+  }
+
+  // 补齐前端所需的缩略图 URL 与 CLI 专属粘贴块。
+  function imagePayload(convId, node, provider, item) {
+    const cwd = pty.resolveCwd(node);
+    let pasteChunks = [];
+    try {
+      pasteChunks = provider.formatImageInput([item.path], {
+        cwd,
+        platform: process.platform,
+      });
+    } catch {
+      pasteChunks = [];
+    }
+    return {
+      id: item.id,
+      filename: item.filename,
+      originalName: item.originalName,
+      mime: item.mime,
+      size: item.size,
+      createdAt: item.createdAt,
+      path: item.path,
+      url: `/api/conversations/${encodeURIComponent(convId)}/images/${encodeURIComponent(item.id)}`,
+      pasteChunks,
+    };
+  }
+
+  // ---------------- REST ----------------
+  app.get('/api/health', (req, res) => {
+    const all = registry.detectAll(store.get().settings, {
+      projectRoot: store.get().project.root,
+    });
+    res.json({
+      ok: true,
+      app: 'devatlas',
+      version: 1,
+      prod: PROD,
+      root: store.get().project.root,
+      running: pty.runningCount(),
+      claude: claude.detect(),
+      clis: all.list,
+      hasAnyAiCli: all.hasAnyAiCli,
+    });
+  });
+
+  app.get('/api/state', (req, res) => {
+    res.json(store.get());
+  });
+
+  app.get('/api/claude', (req, res) => {
+    if (req.query.recheck === '1') claude.clearCache();
+    const info = claude.detect();
+    const project = store.get().project;
+    const trust = claude.isTrusted(project.root);
+    res.json({ ...info, trusted: trust, projectRoot: project.root });
+  });
+
+  app.get('/api/clis', (req, res) => {
+    const state = store.get();
+    const recheck = req.query.recheck === '1';
+    if (recheck) registry.clearAllCaches();
+    const result = registry.detectAll(state.settings, {
+      recheck,
+      projectRoot: state.project.root,
+    });
+    res.json({
+      ...result,
+      hasAnyAiCli: result.hasAnyAiCli,
+      defaultCli: state.settings?.defaultCli || 'claude',
+    });
+  });
+
+  app.post(
+    '/api/nodes',
+    asyncRoute(async (req, res) => {
+      const conversations = Array.isArray(req.body?.conversations)
+        ? req.body.conversations.map((item) => asString(item, 60).trim()).filter(Boolean).slice(0, 3)
+        : [];
+      const node = store.addNode({
+        title: asString(req.body?.title, 80).trim() || '新任务组',
+        subtitle: asString(req.body?.subtitle, 40),
+        color: validColor(req.body?.color),
+        cwd: asString(req.body?.cwd, 400),
+        taskCard: taskCardInput(req.body?.taskCard),
+        conversations,
+        x: Number(req.body?.x) || 0,
+        y: Number(req.body?.y) || 0,
+      });
+      broadcast({ type: 'state', state: store.get() });
+      syncNodeDoc(node);
+      res.status(201).json(node);
+      setImmediate(() => scheduleWorkdocInit(node.id));
+    })
+  );
+
+  app.post('/api/nodes/:id/duplicate', (req, res) => {
+    const node = store.duplicateNode(req.params.id);
+    if (!node) return res.status(404).json({ error: '任务组不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    syncNodeDoc(node);
+    res.status(201).json(node);
+    setImmediate(() => scheduleWorkdocInit(node.id));
+  });
+
+  app.get('/api/nodes/:id/context', (req, res) => {
+    const found = store.findNode(req.params.id);
+    if (!found) return res.status(404).json({ error: '任务组不存在' });
+    const conv =
+      (req.query.convId && found.conversations.find((item) => item.id === req.query.convId)) ||
+      found.conversations[0] ||
+      { title: '（新对话）', sessionId: '' };
+    res.json({ context: buildContext(found, conv) });
+  });
+
+  app.get('/api/nodes/:id/workdoc', (req, res) => {
+    const node = store.findNode(req.params.id);
+    if (!node) return res.status(404).json({ error: '任务组不存在' });
+    res.json(workdoc.read(node));
+  });
+
+  app.put(
+    '/api/nodes/:id/workdoc',
+    asyncRoute(async (req, res) => {
+      const node = store.findNode(req.params.id);
+      if (!node) return res.status(404).json({ error: '任务组不存在' });
+      const content = asString(req.body?.content, 200000);
+      if (!content.trim()) return res.status(400).json({ error: '文档内容不能为空' });
+      res.json(await workdoc.replaceContent(node, content));
+    })
+  );
+
+  app.post(
+    '/api/nodes/:id/workdoc/append',
+    asyncRoute(async (req, res) => {
+      const node = store.findNode(req.params.id);
+      if (!node) return res.status(404).json({ error: '任务组不存在' });
+      const text = asString(req.body?.text, 4000).trim();
+      if (!text) return res.status(400).json({ error: '内容不能为空' });
+      res.json(await appendToDoc(node, req.body?.section, text));
+    })
+  );
+
+  app.post(
+    '/api/nodes/:id/workdoc/done',
+    asyncRoute(async (req, res) => {
+      const node = store.findNode(req.params.id);
+      if (!node) return res.status(404).json({ error: '任务组不存在' });
+      const text = asString(req.body?.text, 4000).trim();
+      if (!text) return res.status(400).json({ error: '内容不能为空' });
+      res.json(await workdoc.markDone(node, text));
+    })
+  );
+
+  app.post('/api/nodes/:id/workdoc/init', (req, res) => {
+    const node = store.findNode(req.params.id);
+    if (!node) return res.status(404).json({ error: '任务组不存在' });
+    scheduleWorkdocInit(node.id, true);
+    res.status(202).json({ ok: true, status: 'initializing' });
+  });
+
+  app.get('/api/workdoc/global', (req, res) => {
+    res.json(workdoc.readGlobal());
+  });
+
+  app.put(
+    '/api/workdoc/global',
+    asyncRoute(async (req, res) => {
+      const content = asString(req.body?.content, 200000);
+      if (!content.trim()) return res.status(400).json({ error: '文档内容不能为空' });
+      res.json(await workdoc.replaceGlobal(content));
+    })
+  );
+
+  app.post(
+    '/api/workdoc/global/append',
+    asyncRoute(async (req, res) => {
+      const text = asString(req.body?.text, 4000).trim();
+      if (!text) return res.status(400).json({ error: '内容不能为空' });
+      res.json(await workdoc.appendGlobal(req.body?.section, text));
+    })
+  );
+
+  app.post(
+    '/api/ai/generate',
+    asyncRoute(async (req, res) => {
+      const prompt = asString(req.body?.prompt, 4000).trim();
+      if (!prompt) return res.status(400).json({ error: '请先描述要生成的任务' });
+      const nodeId = asString(req.body?.nodeId, 80);
+      const found = nodeId ? store.findNode(nodeId) : null;
+      if (nodeId && !found) return res.status(404).json({ error: '任务组不存在' });
+      const result = await ai.generate({
+        kind: req.body?.kind === 'task' ? 'task' : 'group',
+        userPrompt: prompt,
+        node: found || null,
+      });
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/naming/backfill',
+    asyncRoute(async (req, res) => {
+      const limit = Math.max(1, Math.min(20, Number(req.body?.limit) || 10));
+      const changed = await naming.autoRenameExisting(limit);
+      res.json({ changed });
+    })
+  );
+
+  app.patch(
+    '/api/nodes/:id',
+    asyncRoute(async (req, res) => {
+      const patch = {};
+      for (const key of ['title', 'subtitle', 'cwd']) {
+        if (req.body?.[key] !== undefined) patch[key] = asString(req.body[key], 400);
+      }
+      for (const key of ['x', 'y']) {
+        if (req.body?.[key] !== undefined) {
+          const value = Number(req.body[key]);
+          if (Number.isFinite(value)) patch[key] = Math.round(value);
+        }
+      }
+      const color = validColor(req.body?.color);
+      if (color) patch.color = color;
+      if (req.body?.taskCard && typeof req.body.taskCard === 'object') {
+        patch.taskCard = {};
+        for (const key of ['why', 'discussed', 'steps', 'progress', 'blocker', 'next']) {
+          if (req.body.taskCard[key] !== undefined) {
+            patch.taskCard[key] = asString(req.body.taskCard[key], 2000);
+          }
+        }
+        if (req.body.taskCard.percent !== undefined) {
+          patch.taskCard.percent = Number(req.body.taskCard.percent) || 0;
+        }
+      }
+      const node = store.updateNode(req.params.id, patch);
+      if (!node) return res.status(404).json({ error: '任务组不存在' });
+      store.saveNow();
+      broadcast({ type: 'state', state: store.get() });
+      res.json(node);
+    })
+  );
+
+  app.delete('/api/nodes/:id', (req, res) => {
+    const removed = store.deleteNode(req.params.id);
+    if (!removed) return res.status(404).json({ error: '任务组不存在' });
+    for (const conv of removed.conversations) {
+      pty.remove(conv.id);
+      notifications.dismissForConv(conv.id);
+      flow?.onConvDeleted(conv.id);
+    }
+    workdoc.removeGlobalIndex(removed.node.id).catch((error) => console.error('[workdoc] global index remove failed:', error.message));
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/todos', (req, res) => {
+    const text = asString(req.body?.text, 300).replace(/\s+/g, ' ').trim();
+    if (!text) return res.status(400).json({ error: '待办内容不能为空' });
+    const todo = store.addTodo(text, asString(req.body?.groupId, 80) || undefined);
+    if (!todo) return res.status(400).json({ error: '待办分组不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    res.status(201).json(todo);
+  });
+
+  app.post('/api/todo-groups', (req, res) => {
+    const title = asString(req.body?.title, 40).replace(/\s+/g, ' ').trim();
+    if (!title) return res.status(400).json({ error: '分组名称不能为空' });
+    const group = store.addTodoGroup(title);
+    if (!group) return res.status(400).json({ error: '分组名称不能为空' });
+    broadcast({ type: 'state', state: store.get() });
+    res.status(201).json(group);
+  });
+
+  app.patch('/api/todo-groups/:id', (req, res) => {
+    const group = store.updateTodoGroup(req.params.id, {
+      title: req.body?.title !== undefined ? asString(req.body.title, 40) : undefined,
+    });
+    if (!group) return res.status(404).json({ error: '分组不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    res.json(group);
+  });
+
+  app.delete('/api/todo-groups/:id', (req, res) => {
+    const result = store.deleteTodoGroup(req.params.id);
+    if (!result) return res.status(404).json({ error: '分组不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true, fallback: result.fallback });
+  });
+
+  app.post('/api/todos/:id/move', (req, res) => {
+    const groupId = asString(req.body?.groupId, 80);
+    if (!groupId) return res.status(400).json({ error: '缺少目标分组' });
+    const todo = store.moveTodo(
+      req.params.id,
+      groupId,
+      asString(req.body?.beforeId, 80) || null
+    );
+    if (!todo) return res.status(404).json({ error: '待办或分组不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    res.json(todo);
+  });
+
+  app.patch('/api/todos/order', (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.map((id) => String(id)) : null;
+    if (!ids) return res.status(400).json({ error: '缺少排序 ids' });
+    const groupId = asString(req.body?.groupId, 80) || undefined;
+    const todos = store.reorderTodos(ids, groupId);
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    res.json(todos);
+  });
+
+  app.delete('/api/todos/done', (req, res) => {
+    const groupId = asString(req.query?.groupId, 80) || undefined;
+    const todos = store.clearDoneTodos(groupId);
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    res.json(todos);
+  });
+
+  app.patch('/api/todos/:id', (req, res) => {
+    const patch = {};
+    if (req.body?.text !== undefined) patch.text = asString(req.body.text, 300);
+    if (req.body?.done !== undefined) patch.done = Boolean(req.body.done);
+    if (req.body?.groupId !== undefined) patch.groupId = asString(req.body.groupId, 80);
+    const todo = store.updateTodo(req.params.id, patch);
+    if (!todo) return res.status(404).json({ error: '待办不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    res.json(todo);
+  });
+
+  app.delete('/api/todos/:id', (req, res) => {
+    const todo = store.deleteTodo(req.params.id);
+    if (!todo) return res.status(404).json({ error: '待办不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/conversations', (req, res) => {
+    const nodeId = asString(req.body?.nodeId, 80);
+    const title = asString(req.body?.title, 80).trim();
+    const parentConvId = asString(req.body?.parentConvId, 80).trim() || null;
+    const windowMode = req.body?.windowMode === 'multi' ? 'multi' : 'single';
+    const requestedCli = req.body?.cliType;
+    const cliType = isValidCliType(requestedCli)
+      ? normalizeCliType(requestedCli)
+      : normalizeCliType(store.get().settings?.defaultCli || 'claude');
+    const conv = store.addConversation(nodeId, title || undefined, {
+      parentConvId,
+      windowMode,
+      cliType,
+    });
+    if (!conv) return res.status(404).json({ error: '任务组不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    res.status(201).json(conv);
+  });
+
+  app.get('/api/conversations/:id/first-message', (req, res) => {
+    const found = store.findConversation(req.params.id);
+    if (!found) return res.status(404).json({ error: '对话不存在' });
+    const refresh = req.query.refresh === '1';
+    if (!refresh && found.conv.firstMessage) {
+      return res.json({
+        text: found.conv.firstMessage,
+        source: found.conv.firstMessageSource || 'transcript',
+        at: found.conv.firstMessageAt || null,
+        cached: true,
+      });
+    }
+    const provider = registry.get(found.conv.cliType);
+    if (!found.conv.sessionId) pty.tryBindSession(found.conv.id);
+    const cwd = pty.resolveCwd(found.node);
+    const first = provider.firstUserMessage(cwd, found.conv.sessionId);
+    const fallback = found.conv.firstPrompt || '';
+    const text = first.found ? first.text : fallback;
+    const source = first.found ? 'transcript' : fallback ? 'prompt' : 'none';
+    if (text) {
+      store.updateConversation(found.conv.id, {
+        firstMessage: text,
+        firstMessageSource: source,
+        firstMessageAt: first.at || null,
+      });
+      store.saveNow();
+    }
+    res.json({
+      text,
+      source,
+      at: first.at || null,
+      cached: false,
+    });
+  });
+
+  app.patch('/api/conversations/:id', (req, res) => {
+    const patch = {};
+    if (req.body?.title !== undefined) {
+      patch.title = asString(req.body.title, 80).trim() || '未命名对话';
+      patch.titleSource = 'manual';
+    }
+    if (req.body?.windowMode !== undefined) {
+      patch.windowMode = req.body.windowMode === 'multi' ? 'multi' : 'single';
+    }
+    if (req.body?.cliType !== undefined) {
+      if (!isValidCliType(req.body.cliType)) {
+        return res.status(400).json({ error: '不支持的 CLI 类型' });
+      }
+      const found = store.findConversation(req.params.id);
+      if (!found) return res.status(404).json({ error: '对话不存在' });
+      const nextCli = normalizeCliType(req.body.cliType);
+      // 已启动的对话不允许切换 CLI（会话 id / 记录文件均与新 CLI 不兼容）。
+      if (found.conv.startedBefore && normalizeCliType(found.conv.cliType) !== nextCli) {
+        return res.status(409).json({ error: '对话已启动，不能切换 CLI 类型' });
+      }
+      patch.cliType = nextCli;
+    }
+    const conv = store.updateConversation(req.params.id, patch);
+    if (!conv) return res.status(404).json({ error: '对话不存在' });
+    broadcast({ type: 'state', state: store.get() });
+    res.json(conv);
+  });
+
+  app.delete('/api/conversations/:id', (req, res) => {
+    const removed = store.deleteConversation(req.params.id);
+    if (!removed) return res.status(404).json({ error: '对话不存在' });
+    const removedIds =
+      Array.isArray(removed.removedIds) && removed.removedIds.length
+        ? removed.removedIds
+        : [req.params.id];
+    for (const convId of removedIds) {
+      pty.remove(convId);
+      notifications.dismissForConv(convId);
+      flow?.onConvDeleted(convId);
+    }
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true, removedIds });
+  });
+
+  // ---------------- 图片上传 / 预览 ----------------
+
+  app.get('/api/conversations/:id/images', (req, res) => {
+    const found = store.findConversation(req.params.id);
+    if (!found) return res.status(404).json({ error: '对话不存在' });
+    const provider = registry.get(found.conv.cliType);
+    if (!provider.supportsImages()) {
+      return res.status(400).json({ error: 'Bash 终端不支持图片上传' });
+    }
+    const convId = found.conv.id;
+    const list = images
+      .listImages(convId)
+      .map((item) => imagePayload(convId, found.node, provider, item));
+    res.json({ ok: true, images: list });
+  });
+
+  // 路由级 raw 解析：只影响本接口，保持全局 express.json({ limit: '512kb' }) 不变。
+  app.post(
+    '/api/conversations/:id/images',
+    express.raw({ type: () => true, limit: '20mb' }),
+    (req, res) => {
+      const found = store.findConversation(req.params.id);
+      if (!found) return res.status(404).json({ error: '对话不存在' });
+      const provider = registry.get(found.conv.cliType);
+      if (!provider.supportsImages()) {
+        return res.status(400).json({ error: 'Bash 终端不支持图片上传' });
+      }
+      const body = req.body;
+      if (!Buffer.isBuffer(body) || body.length === 0) {
+        return res.status(400).json({ error: '图片内容为空' });
+      }
+      if (body.length > images.MAX_IMAGE_BYTES) {
+        return res.status(413).json({ error: '图片超过 20MB 大小限制' });
+      }
+      const originalName = decodeImageName(req.get('x-image-name'));
+      let saved;
+      try {
+        saved = images.saveImage(found.conv.id, body, { originalName });
+      } catch (error) {
+        const tooLarge = /20MB/.test(String(error.message || ''));
+        return res
+          .status(tooLarge ? 413 : 400)
+          .json({ error: error.message || '图片保存失败' });
+      }
+      res.status(201).json({
+        ok: true,
+        image: imagePayload(found.conv.id, found.node, provider, saved),
+      });
+    }
+  );
+
+  app.get('/api/conversations/:id/images/:imageId', (req, res) => {
+    const found = store.findConversation(req.params.id);
+    if (!found) return res.status(404).json({ error: '对话不存在' });
+    const provider = registry.get(found.conv.cliType);
+    if (!provider.supportsImages()) {
+      return res.status(400).json({ error: 'Bash 终端不支持图片上传' });
+    }
+    const file = images.getImageFile(found.conv.id, req.params.imageId);
+    if (!file) return res.status(404).json({ error: '图片不存在' });
+    res.setHeader('Content-Type', file.mime);
+    res.setHeader('Cache-Control', 'private, max-age=3600');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.sendFile(file.filePath);
+  });
+
+  app.delete('/api/conversations/:id/images/:imageId', (req, res) => {
+    const found = store.findConversation(req.params.id);
+    if (!found) return res.status(404).json({ error: '对话不存在' });
+    const provider = registry.get(found.conv.cliType);
+    if (!provider.supportsImages()) {
+      return res.status(400).json({ error: 'Bash 终端不支持图片上传' });
+    }
+    const removed = images.deleteImage(found.conv.id, req.params.imageId);
+    if (!removed) return res.status(404).json({ error: '图片不存在' });
+    res.json({ ok: true, id: req.params.imageId });
+  });
+
+  app.delete('/api/conversations/:id/images', (req, res) => {
+    const found = store.findConversation(req.params.id);
+    if (!found) return res.status(404).json({ error: '对话不存在' });
+    const provider = registry.get(found.conv.cliType);
+    if (!provider.supportsImages()) {
+      return res.status(400).json({ error: 'Bash 终端不支持图片上传' });
+    }
+    images.cleanupConversation(found.conv.id);
+    res.json({ ok: true });
+  });
+
+  app.post(
+    '/api/conversations/:id/start',
+    asyncRoute(async (req, res) => {
+      const result = pty.start(req.params.id, {
+        cols: req.body?.cols,
+        rows: req.body?.rows,
+      });
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/conversations/:id/restart',
+    asyncRoute(async (req, res) => {
+      const result = await pty.restart(req.params.id, {
+        cols: req.body?.cols,
+        rows: req.body?.rows,
+      });
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/conversations/:id/summarize',
+    asyncRoute(async (req, res) => {
+      const result = await summary.run(req.params.id, { broadcast });
+      res.json(result);
+    })
+  );
+
+  app.post('/api/conversations/:id/extract-context', (req, res) => {
+    const found = store.findConversation(req.params.id);
+    if (!found) return res.status(404).json({ error: '对话不存在' });
+    const direction = req.body?.direction === 'return' ? 'return' : 'forward';
+    const token =
+      asString(req.body?.token, 120).trim() ||
+      `DevAtlas-Ctx:E-${crypto.randomBytes(4).toString('hex')}`;
+    const provider = registry.get(found.conv.cliType);
+    if (!found.conv.sessionId) pty.tryBindSession(found.conv.id);
+    let transcriptFile = null;
+    try {
+      transcriptFile = provider.sessionFile(pty.resolveCwd(found.node), found.conv.sessionId);
+    } catch {
+      transcriptFile = null;
+    }
+    const customPrompt = asString(req.body?.prompt, 4000);
+    // 没有真实记录且用户没写补充要求时，直接拒绝，避免粘贴一个空的 session 链接。
+    if (!hasTranscript(transcriptFile) && !customPrompt.trim()) {
+      return res.status(400).json({
+        ok: false,
+        empty: true,
+        error: '该对话尚无对话记录，无法提取上下文',
+      });
+    }
+    const text = buildExtractPrompt({
+      sourceNode: found.node,
+      sourceConv: found.conv,
+      transcriptFile,
+      customPrompt,
+      token,
+      direction,
+    });
+    res.json({
+      ok: true,
+      token,
+      sessionId: found.conv.sessionId,
+      transcriptFile,
+      text,
+    });
+  });
+
+  app.post('/api/conversations/:id/stop', (req, res) => {
+    const stopped = pty.stop(req.params.id);
+    if (!stopped) return res.status(409).json({ error: '该对话当前没有运行中的终端' });
+    const found = store.findConversation(req.params.id);
+    // Bash 终端停止时不做 AI 总结，避免无意义的 LLM 请求与错误提示。
+    if (found && found.conv.cliType === 'shell') {
+      return res.json({ ok: true, summarizing: false });
+    }
+    const summarizing = summary.schedule(req.params.id, { broadcast });
+    res.json({ ok: true, summarizing });
+  });
+
+  app.post(
+    '/api/conversations/:id/reset',
+    asyncRoute(async (req, res) => {
+      const sessionId = await pty.resetSession(req.params.id);
+      res.json({ ok: true, sessionId });
+    })
+  );
+
+  app.post('/api/conversations/:id/input', (req, res) => {
+    const data = typeof req.body?.data === 'string' ? req.body.data : '';
+    if (!data) return res.status(400).json({ error: '输入为空' });
+    if (data.length > 128 * 1024) return res.status(413).json({ error: '单次输入过大' });
+    const ok = pty.input(req.params.id, data);
+    if (!ok) return res.status(409).json({ error: '终端未运行' });
+    res.json({ ok: true });
+  });
+
+  app.post('/api/conversations/:id/resize', (req, res) => {
+    const ok = pty.resize(req.params.id, req.body?.cols, req.body?.rows);
+    res.json({ ok });
+  });
+
+  app.post('/api/edges', (req, res) => {
+    const source = asString(req.body?.source, 80);
+    const target = asString(req.body?.target, 80);
+    if (!source || !target) return res.status(400).json({ error: '缺少节点 id' });
+    const edges = store.setEdges([...store.get().edges, { source, target }]);
+    const created = edges.find((edge) => edge.source === source && edge.target === target);
+    broadcast({ type: 'state', state: store.get() });
+    res.status(201).json(created || { source, target });
+  });
+
+  app.patch('/api/edges/:id', (req, res) => {
+    const source = asString(req.body?.source, 80);
+    const target = asString(req.body?.target, 80);
+    if (!source || !target) return res.status(400).json({ error: '缺少节点 id' });
+    if (source === target) return res.status(400).json({ error: '不能连接到自身' });
+    const nodeIds = new Set(store.get().nodes.map((node) => node.id));
+    if (!nodeIds.has(source) || !nodeIds.has(target)) {
+      return res.status(404).json({ error: '节点不存在' });
+    }
+    const current = store.get().edges.find((edge) => edge.id === req.params.id);
+    if (!current) return res.status(404).json({ error: '连线不存在' });
+    const duplicate = store
+      .get()
+      .edges.some((edge) => edge.id !== req.params.id && edge.source === source && edge.target === target);
+    if (duplicate) return res.status(409).json({ error: '这两个任务组之间已经有连线了' });
+    const edges = store.setEdges(
+      store.get().edges.map((edge) => (edge.id === req.params.id ? { ...edge, source, target } : edge))
+    );
+    broadcast({ type: 'state', state: store.get() });
+    res.json(edges.find((edge) => edge.id === req.params.id) || { id: req.params.id, source, target });
+  });
+
+  app.delete('/api/edges/:id', (req, res) => {
+    store.setEdges(store.get().edges.filter((edge) => edge.id !== req.params.id));
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true });
+  });
+
+  // ---------------- 对话连线 / 多对话画布 ----------------
+  app.get('/api/conv-links', (req, res) => {
+    res.json({ links: store.listConvLinks() });
+  });
+
+  function isShellConvId(convId) {
+    const found = store.findConversation(convId);
+    return Boolean(
+      found && String(found.conv.cliType || '').trim().toLowerCase() === 'shell'
+    );
+  }
+
+  function rejectFlowLink(sourceConvId, targetConvId, excludeLinkId = null) {
+    if (isShellConvId(sourceConvId) || isShellConvId(targetConvId)) {
+      return { status: 400, error: 'Bash 终端不能参与 A2A 流控' };
+    }
+    const cycle = flow.wouldCreateCycle(sourceConvId, targetConvId, excludeLinkId);
+    if (cycle.cycle) {
+      return {
+        status: 409,
+        error: '检测到流控环路（A → … → A），已拦截以防死循环与无限递归',
+      };
+    }
+    return null;
+  }
+
+  app.post('/api/conv-links', (req, res) => {
+    const sourceConvId = asString(req.body?.sourceConvId, 80);
+    const targetConvId = asString(req.body?.targetConvId, 80);
+    if (!sourceConvId || !targetConvId) {
+      return res.status(400).json({ error: '缺少对话 id' });
+    }
+    if (sourceConvId === targetConvId) {
+      return res.status(400).json({ error: '不能连接同一个对话' });
+    }
+    if (!store.findConversation(sourceConvId) || !store.findConversation(targetConvId)) {
+      return res.status(404).json({ error: '对话不存在' });
+    }
+    const kind = req.body?.kind === 'flow' ? 'flow' : 'context';
+    if (kind === 'flow') {
+      const rejected = rejectFlowLink(sourceConvId, targetConvId);
+      if (rejected) return res.status(rejected.status).json({ error: rejected.error });
+    }
+    const requested = req.body?.direction;
+    const workspaceId = asString(req.body?.workspaceId, 80).trim() || null;
+    const link = store.addConvLink({
+      sourceConvId,
+      targetConvId,
+      prompt: asString(req.body?.prompt, 4000),
+      direction: ['forward', 'return'].includes(requested) ? requested : undefined,
+      workspaceId,
+      kind,
+    });
+    if (!link) return res.status(400).json({ error: '无法创建连线' });
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    if ((link.kind || 'context') === 'flow') {
+      broadcast({ type: 'flow-state', flowState: flow.getFlowSnapshot() });
+    }
+    res.status(201).json(link);
+  });
+
+  app.patch('/api/conv-links/:id', (req, res) => {
+    const link = store.findConvLink(req.params.id);
+    if (!link) return res.status(404).json({ error: '连线不存在' });
+    const currentKind = link.kind || 'context';
+    // 流控连线一旦激活（armed）或进入队列/传输/完成，内容与类型均不可再改。
+    if (currentKind === 'flow' && link.flowState !== 'idle') {
+      return res
+        .status(409)
+        .json({ error: '流控连线已激活或已完成，不可修改；请先停用或新建一条连线' });
+    }
+    const requestedKind =
+      req.body?.kind !== undefined
+        ? req.body.kind === 'flow'
+          ? 'flow'
+          : 'context'
+        : currentKind;
+    if (requestedKind === 'flow' && currentKind !== 'flow') {
+      const rejected = rejectFlowLink(link.sourceConvId, link.targetConvId, link.id);
+      if (rejected) return res.status(rejected.status).json({ error: rejected.error });
+    }
+    if (
+      currentKind === 'context' &&
+      (link.status === 'locked' || link.status === 'delivering')
+    ) {
+      return res.status(409).json({ error: '连线已固化或正在同步，不可修改' });
+    }
+    const patch = {};
+    if (req.body?.kind !== undefined) patch.kind = requestedKind;
+    if (req.body?.prompt !== undefined) patch.prompt = asString(req.body.prompt, 4000);
+    const updated = store.updateConvLink(req.params.id, patch);
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    if ((updated?.kind || 'context') === 'flow' || currentKind === 'flow') {
+      broadcast({ type: 'flow-state', flowState: flow.getFlowSnapshot() });
+    }
+    res.json(updated);
+  });
+
+  app.delete('/api/conv-links/:id', (req, res) => {
+    const link = store.findConvLink(req.params.id);
+    if (!link) return res.status(404).json({ error: '连线不存在' });
+    if ((link.kind || 'context') === 'flow') {
+      if (link.flowState === 'queued' || link.flowState === 'transmitting') {
+        return res.status(409).json({ error: '流控连线正在队列或传输中，不可删除' });
+      }
+      if (link.flowState === 'armed') {
+        return res.status(409).json({ error: '流控连线已激活，请先停用后再删除' });
+      }
+    } else if (link.status === 'locked' || link.status === 'delivering') {
+      return res.status(409).json({ error: '连线已固化或正在同步，不可删除' });
+    }
+    store.deleteConvLink(req.params.id);
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    if ((link.kind || 'context') === 'flow') {
+      broadcast({ type: 'flow-state', flowState: flow.getFlowSnapshot() });
+    }
+    res.json({ ok: true });
+  });
+
+  // ---------------- A2A 流控引擎 ----------------
+  app.get('/api/flow/state', (req, res) => {
+    res.json({ ok: true, flowState: flow.getFlowSnapshot() });
+  });
+
+  app.get('/api/flow/guard/:convId', (req, res) => {
+    const convId = asString(req.params.convId, 80);
+    if (!store.findConversation(convId)) {
+      return res.status(404).json({ error: '对话不存在' });
+    }
+    res.json({ guard: flow.getGuard(convId) });
+  });
+
+  app.post('/api/flow/links/:id/activate', (req, res) => {
+    const result = flow.activateLink(req.params.id);
+    if (!result.ok) {
+      return res.status(result.status || 409).json({ error: result.error });
+    }
+    res.json(result);
+  });
+
+  app.post('/api/flow/links/:id/deactivate', (req, res) => {
+    const result = flow.deactivateLink(req.params.id);
+    if (!result.ok) {
+      return res.status(result.status || 409).json({ error: result.error });
+    }
+    res.json(result);
+  });
+
+  app.post('/api/flow/targets/:convId/resume', (req, res) => {
+    const convId = asString(req.params.convId, 80);
+    if (!store.findConversation(convId)) {
+      return res.status(404).json({ error: '对话不存在' });
+    }
+    const result = flow.resumeTarget(convId);
+    if (!result.ok) {
+      return res.status(result.status || 400).json({ error: result.error });
+    }
+    res.json(result);
+  });
+
+  app.post('/api/flow/conv/:convId/complete', (req, res) => {
+    const convId = asString(req.params.convId, 80);
+    if (!store.findConversation(convId)) {
+      return res.status(404).json({ error: '对话不存在' });
+    }
+    const result = flow.onConvTurnComplete(convId, req.body || {});
+    res.json({ ok: true, ...result, flowState: flow.getFlowSnapshot() });
+  });
+
+  // ---------------- Agent 运行时间线（Gantt Roadmap） ----------------
+  app.get('/api/timeline', (req, res) => {
+    res.json({ ok: true, runs: timeline.listRuns() });
+  });
+
+  app.post('/api/timeline/runs', (req, res) => {
+    const convId = asString(req.body?.convId, 80).trim();
+    const found = convId ? store.findConversation(convId) : null;
+    if (!found) return res.status(400).json({ error: '缺少 convId 或对话不存在' });
+    const now = new Date().toISOString();
+    const status = ['running', 'done', 'stopped', 'exited'].includes(req.body?.status)
+      ? req.body.status
+      : 'done';
+    const trigger = ['user', 'a2a', 'session'].includes(req.body?.trigger)
+      ? req.body.trigger
+      : 'user';
+    const prompt = asString(req.body?.prompt, 2000);
+    const result = asString(req.body?.result, 6000);
+    const run = store.addTimelineRun({
+      convId,
+      nodeId: found.node.id,
+      cliType: found.conv.cliType,
+      startedAt: asString(req.body?.startedAt, 40) || now,
+      endedAt: status === 'running' ? null : asString(req.body?.endedAt, 40) || now,
+      status,
+      trigger,
+      prompt,
+      summary:
+        asString(req.body?.summary, 160) ||
+        makeTimelineSnippet(prompt || result, 72) ||
+        found.conv.title ||
+        '',
+      result,
+      a2aSourceTitle: asString(req.body?.a2aSourceTitle, 160) || null,
+    });
+    if (!run) return res.status(400).json({ error: '无法创建运行记录' });
+    store.saveNow?.();
+    broadcast({ type: 'timeline-run', run });
+    broadcast({ type: 'state', state: store.get() });
+    res.status(201).json({ ok: true, run });
+  });
+
+  // ---------------- 交接投递 / 锁定状态 ----------------
+  app.get('/api/handoff/locks', (req, res) => {
+    res.json({ locks: handoff.getLockedState() });
+  });
+
+  app.post(
+    '/api/conv-links/deliver/:targetConvId',
+    asyncRoute(async (req, res) => {
+      const targetConvId = asString(req.params.targetConvId, 80);
+      if (!store.findConversation(targetConvId)) {
+        return res.status(404).json({ error: '对话不存在' });
+      }
+      const result = await handoff.deliverPendingLinks(targetConvId, { afterStart: false });
+      if (!result.ok) {
+        return res.status(409).json({ error: result.error || '目标终端未运行，无法投递', ...result });
+      }
+      res.json(result);
+    })
+  );
+
+  app.post('/api/conv-links/verify', (req, res) => {
+    res.json(handoff.verifyAllLockedLinks({ force: true }));
+  });
+
+  app.patch('/api/multi-canvas', (req, res) => {
+    const nodes =
+      req.body?.nodes && typeof req.body.nodes === 'object' && !Array.isArray(req.body.nodes)
+        ? req.body.nodes
+        : {};
+    const workspaceId = asString(req.body?.workspaceId, 80).trim() || 'default';
+    store.patchMultiCanvas(nodes, workspaceId);
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true, workspaceId, multiCanvas: store.getMultiCanvas(workspaceId) });
+  });
+
+  app.patch('/api/viewport', (req, res) => {
+    store.setViewport(req.body);
+    store.saveNow();
+    res.json({ ok: true });
+  });
+
+  app.patch('/api/settings', (req, res) => {
+    store.setSettings(req.body || {});
+    broadcast({ type: 'state', state: store.get() });
+    res.json(store.get().settings);
+  });
+
+  app.post('/api/open-folder', (req, res) => {
+    const found = req.body?.convId ? store.findConversation(req.body.convId) : null;
+    const dir = found ? pty.resolveCwd(found.node) : store.get().project.root;
+    let stat = null;
+    try {
+      stat = fs.statSync(dir);
+    } catch {}
+    if (!stat || !stat.isDirectory()) return res.status(400).json({ error: `目录不存在：${dir}` });
+    try {
+      const cmd = process.platform === 'win32' ? 'explorer.exe' : process.platform === 'darwin' ? 'open' : 'xdg-open';
+      spawn(cmd, [dir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } catch (error) {
+      return res.status(500).json({ error: error.message });
+    }
+    res.json({ ok: true, dir });
+  });
+
+  app.get('/api/export', (req, res) => {
+    res.setHeader('Content-Disposition', 'attachment; filename="devatlas-state.json"');
+    res.json(store.get());
+  });
+
+  // ---------------- CLI 通知 ----------------
+  // 各 CLI 的 Stop / idle hook 把本轮结果 POST 到这里，由 notifications 去重后广播。
+  app.post(
+    '/api/notifications/hook',
+    asyncRoute(async (req, res) => {
+      const result = await notifications.handleHook(req.body || {});
+      if (!result || result.ok === false) {
+        return res.status(404).json({ ok: false, error: result?.error || '对话不存在' });
+      }
+      res.json(result);
+    })
+  );
+
+  app.get('/api/notifications', (req, res) => {
+    res.json({ list: notifications.list() });
+  });
+
+  app.post('/api/notifications/:id/read', (req, res) => {
+    const notification = notifications.markRead(req.params.id);
+    if (!notification) return res.status(404).json({ error: '通知不存在' });
+    res.json({ ok: true, notification });
+  });
+
+  app.delete('/api/notifications/:id', (req, res) => {
+    const ok = notifications.dismiss(req.params.id);
+    if (!ok) return res.status(404).json({ error: '通知不存在' });
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/notifications', (req, res) => {
+    notifications.clear();
+    res.json({ ok: true });
+  });
+
+  app.use('/api', (req, res) => {
+    res.status(404).json({ error: `未知接口：${req.method} ${req.path}` });
+  });
+
+  // ---------------- WebSocket ----------------
+  server.on('upgrade', (req, socket, head) => {
+    let pathname = '';
+    try {
+      pathname = new URL(req.url, 'http://localhost').pathname;
+    } catch {}
+    if (pathname !== '/ws') {
+      // 开发模式下把 HMR 等其它 WebSocket 交给 Vite 自己的 upgrade 监听器
+      if (!PROD) return;
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      wss.emit('connection', ws, req);
+    });
+  });
+
+  wss.on('connection', (ws) => {
+    ws.attached = new Set();
+    ws.isAlive = true;
+    ws.on('pong', () => {
+      ws.isAlive = true;
+    });
+    ws.send(JSON.stringify({ type: 'welcome', running: pty.runningCount() }));
+    // 连接建立即同步通知快照，避免刷新后未读通知丢失。
+    try {
+      ws.send(JSON.stringify({ type: 'cli-notifications', list: notifications.list() }));
+    } catch (error) {
+      console.error('[notifications] initial push failed:', error.message);
+    }
+    // 刷新/新连接时立刻恢复交接锁定态，避免前端在同步期间误输入。
+    try {
+      ws.send(JSON.stringify({ type: 'handoff-locks', locks: handoff.getLockedState() }));
+    } catch (error) {
+      console.error('[handoff] initial lock push failed:', error.message);
+    }
+    // 同步 A2A 流控状态（活跃传输 / 队列 / 暂停 / Hook 守卫）。
+    try {
+      ws.send(JSON.stringify({ type: 'flow-state', flowState: flow.getFlowSnapshot() }));
+    } catch (error) {
+      console.error('[flow] initial state push failed:', error.message);
+    }
+    // 同步 Gantt Roadmap 所需的完整运行时间线。
+    try {
+      ws.send(JSON.stringify({ type: 'timeline-runs', runs: timeline.listRuns() }));
+    } catch (error) {
+      console.error('[timeline] initial push failed:', error.message);
+    }
+
+    ws.on('message', (raw) => {
+      let message;
+      try {
+        message = JSON.parse(raw.toString());
+      } catch {
+        return;
+      }
+      if (!message || typeof message.type !== 'string') return;
+
+      if (message.type === 'attach') {
+        const convId = asString(message.convId, 80);
+        const found = store.findConversation(convId);
+        if (!found) {
+          ws.send(JSON.stringify({ type: 'terminal-error', convId, error: '对话不存在' }));
+          return;
+        }
+        ws.attached.add(convId);
+        if (message.cols && message.rows) pty.resize(convId, message.cols, message.rows);
+        const snap = pty.snapshot(convId);
+        ws.send(
+          JSON.stringify({
+            type: 'snapshot',
+            convId,
+            data: snap.data,
+            status: snap.status,
+            live: snap.live,
+          })
+        );
+        return;
+      }
+
+      if (message.type === 'detach') {
+        ws.attached.delete(asString(message.convId, 80));
+        return;
+      }
+
+      if (message.type === 'input') {
+        if (typeof message.data !== 'string' || !message.data) return;
+        pty.input(asString(message.convId, 80), message.data);
+        return;
+      }
+
+      if (message.type === 'resize') {
+        pty.resize(asString(message.convId, 80), message.cols, message.rows);
+        return;
+      }
+
+      if (message.type === 'ping') {
+        ws.send(JSON.stringify({ type: 'pong' }));
+      }
+    });
+
+    ws.on('close', () => {
+      ws.attached.clear();
+    });
+    ws.on('error', () => {});
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const ws of wss.clients) {
+      if (ws.isAlive === false) {
+        ws.terminate();
+        continue;
+      }
+      ws.isAlive = false;
+      try {
+        ws.ping();
+      } catch {}
+    }
+  }, 30000);
+  heartbeat.unref();
+
+  // ---------------- Frontend ----------------
+  if (PROD) {
+    if (!fs.existsSync(path.join(DIST, 'index.html'))) {
+      console.error('未找到 dist/index.html，请先运行 npm run build');
+      process.exit(1);
+    }
+    app.use(express.static(DIST, { index: false, maxAge: '1h' }));
+    app.get('*', (req, res) => {
+      res.sendFile(path.join(DIST, 'index.html'));
+    });
+  } else {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      root: store.ROOT,
+      appType: 'spa',
+      server: {
+        middlewareMode: true,
+        hmr: { server },
+      },
+    });
+    app.use(vite.middlewares);
+  }
+
+  // eslint-disable-next-line no-unused-vars
+  app.use((error, req, res, next) => {
+    console.error('[api]', error);
+    if (res.headersSent) return;
+    // 图片上传超过路由级 raw 限制时，返回明确的 413 而不是 500。
+    if (error && error.type === 'entity.too.large') {
+      return res.status(413).json({ error: '图片超过 20MB 大小限制' });
+    }
+    res.status(500).json({ error: error.message || '服务器错误' });
+  });
+
+  server.on('error', (error) => {
+    if (error.code === 'EADDRINUSE') {
+      console.error(`端口 ${PORT} 已被占用。请关闭占用进程，或设置 PORT 环境变量后重试。`);
+      process.exit(1);
+    }
+    console.error(error);
+    process.exit(1);
+  });
+
+  server.listen(PORT, HOST, () => {
+    const state = store.get();
+    const all = registry.detectAll(state.settings, { projectRoot: state.project.root });
+    log(`DevAtlas 已启动：http://${HOST}:${PORT}`);
+    log(`项目目录：${state.project.root}`);
+    for (const cli of all.list) {
+      log(
+        cli.found
+          ? `${cli.label}：${cli.version || 'unknown'} (${cli.cli})`
+          : `${cli.label}：未找到 — ${cli.hint || ''}`
+      );
+    }
+    log(`运行中的终端：${pty.runningCount()} · 模式：${PROD ? 'production' : 'development'}`);
+  });
+
+  let closing = false;
+  function shutdown(signal) {
+    if (closing) return;
+    closing = true;
+    log(`收到 ${signal}，正在关闭终端…`);
+    handoff?.stop();
+    flow?.stop();
+    pty.shutdown();
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1500).unref();
+  }
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+}
+
+main().catch((error) => {
+  console.error('[devatlas] 启动失败：', error);
+  process.exit(1);
+});
