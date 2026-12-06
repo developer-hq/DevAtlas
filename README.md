@@ -24,17 +24,23 @@
 ---
 
 <a id="video-demos"></a>
-## 📺 Video Demos (Bilibili)
+## 📺 Video Demos
 
-Two short narrated walkthroughs — start with **P1** for the five-problem overview, then watch **P2** to see the system patching a real open-source repo with four parallel native CLIs.
+Play both narrated walkthroughs directly below — **Part 1** covers the five engineering problems solved end to end, and **Part 2** shows four parallel native CLIs patching `markedjs/marked`.
 
-| **P1 · Core Value Overview** | **P2 · Real-World Case Study** |
-| --- | --- |
-| [![Watch P1: DevAtlas core value overview](docs/images/en/07-chat-a2a-flow-control.png)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=1) | [![Watch P2: markedjs/marked parallel CLI case study](docs/images/en/06-quad-native-cli.png)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2) |
-| ⏱ **2:45** · *DevAtlas：解决高并发 AI 编程的五大核心难题*<br><br>The five core engineering problems solved end to end: the infinite-canvas native-CLI engine, the dashed structured context bus, main-canvas colored 90° circuit A2A flow control with Hook guardrails, the bottom-up Gantt Roadmap drawer, and unified completion notifications + TODO capture. | ⏱ **1:49** · *DevAtlas 实战价值验证：单人四路原生 CLI 修补开源项目 marked*<br><br>A real `markedjs/marked` 3-track parallel patching run (the `1 → 3 → 1` DAG): four live native Claude Code terminals, notification + Gantt Roadmap review, and an all-green release gate that cut verification from **40 min → 12 min**. |
-| **[▶ Watch on Bilibili (P1)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=1)** | **[▶ Watch on Bilibili (P2)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2)** |
+<a id="video-demo-p1"></a>
+### Part 1 · Core Value Overview (3:15)
 
-> Short share link: [`https://b23.tv/YyKxUgV`](https://b23.tv/YyKxUgV)
+Infinite-canvas native-CLI engine, dashed structured context bus, main-canvas colored 90° circuit A2A flow control with Hook guardrails, bottom-up Gantt Roadmap drawer, and unified completion notifications + TODO capture.
+
+https://github.com/user-attachments/assets/077f26e2-5c09-48c2-a126-1e240d0164e8
+
+<a id="video-demo-p2"></a>
+### Part 2 · Real-World Case Study: `markedjs/marked` (1:55)
+
+Single-human 3-track parallel patching (`1 → 3 → 1` DAG): four live native Claude Code terminals, notification + Gantt Roadmap review, and an all-green release gate (**40 min → 12 min**).
+
+https://github.com/user-attachments/assets/870da941-7c4b-4311-8283-b88682c7fbcb
 
 ---
 
@@ -325,7 +331,7 @@ New here? Find the exact operation in one click — every answer includes the co
 
 See the whole system working on a real repository in the illustrated walkthrough:
 
-👉 **[`docs/USECASE.md` · Single-Human, 3-Track High-Concurrency Patching on `markedjs/marked`](docs/USECASE.md)** · **[📺 Watch the P2 video case study on Bilibili](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2)**
+👉 **[`docs/USECASE.md` · Single-Human, 3-Track High-Concurrency Patching on `markedjs/marked`](docs/USECASE.md)** · **[📺 Watch Part 2 inline above](#video-demo-p2)**
 
 It covers the 5-node `1 → 3 → 1` concurrent DAG, zero-conflict function slicing, upstream context injection (`⌘` preview), parallel execution across Claude Code + Antigravity + Codex, notification-driven review, TODO capture, and full regression verification.
 

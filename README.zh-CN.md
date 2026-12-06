@@ -24,17 +24,23 @@
 ---
 
 <a id="video-demos-zh"></a>
-## 📺 视频演示（哔哩哔哩）
+## 📺 视频演示
 
-两支短片，先看 **P1** 快速理解五大核心难题，再看 **P2** 看它如何用四路并行原生 CLI 修补一个真实开源仓库。
+两支配音演示短片均可直接在下方播放——**P1** 完整拆解五大核心工程难题的解法，**P2** 实机展示单人四路原生 CLI 并行修补真实开源项目 `markedjs/marked`。
 
-| **P1 · 核心价值总览** | **P2 · 真实项目实战** |
-| --- | --- |
-| [![观看 P1：DevAtlas 核心价值总览](docs/images/07-chat-a2a-flow-control.png)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=1) | [![观看 P2：markedjs/marked 四路并行 CLI 实战](docs/images/06-quad-native-cli.png)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2) |
-| ⏱ **2:45** · *DevAtlas：解决高并发 AI 编程的五大核心难题*<br><br>完整演示五大工程难题的解法：无限画布原生 CLI 引擎、虚线结构化上下文总线、主画布彩色 90° 电路 A2A 流控 + Hook 护栏、自下而上的甘特 Roadmap 抽屉，以及统一完成通知 + TODO 捕获。 | ⏱ **1:49** · *DevAtlas 实战价值验证：单人四路原生 CLI 修补开源项目 marked*<br><br>真实的 `markedjs/marked` 三线并行修补（`1 → 3 → 1` DAG）：四路原生 Claude Code 实时执行、通知 + 甘特 Roadmap 审阅，以及全绿发版验收把验证时间从 **40 分钟压到 12 分钟**。 |
-| **[▶ 在哔哩哔哩观看 P1](https://www.bilibili.com/video/BV17mCwzcEsB/?p=1)** | **[▶ 在哔哩哔哩观看 P2](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2)** |
+<a id="video-demo-p1-zh"></a>
+### P1 · 核心价值总览（3:24）
 
-> 短链接： [`https://b23.tv/YyKxUgV`](https://b23.tv/YyKxUgV)
+无限画布原生 CLI 引擎、虚线两级结构化上下文总线、主画布彩色 90° 电路 A2A 流控 + Hook 强制只读护栏、自下而上的甘特图执行历史 / Roadmap 抽屉，以及跨 CLI 统一完成通知 + TODO 备忘。
+
+https://github.com/user-attachments/assets/3ad708ba-2ac6-4125-bbf8-ef85ed33bdfe
+
+<a id="video-demo-p2-zh"></a>
+### P2 · 真实项目实战：`markedjs/marked` 四路并发修补（1:59）
+
+单人三线并行修补（`1 → 3 → 1` 并发拓扑）：四屏真实原生 Claude Code 并发执行、通知 + 底部甘特图 Roadmap 全局复盘，以及全绿发版验收（**40 分钟 → 12 分钟**）。
+
+https://github.com/user-attachments/assets/f7fcf462-c5b4-486f-aec0-8f3e0dfb8420
 
 ---
 
@@ -325,7 +331,7 @@ DevAtlas 是一个 **100% 本地、直驱原生 CLI 的流程控制面**。它�
 
 想看这些机制在真实仓库里如何联动？请阅读完整图文实战：
 
-👉 **[`docs/USECASE.md` · 高并发实战案例：单人 3 线并行修补 `markedjs/marked`](docs/USECASE.md)** · **[📺 在哔哩哔哩观看 P2 实战](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2)**
+👉 **[`docs/USECASE.md` · 高并发实战案例：单人 3 线并行修补 `markedjs/marked`](docs/USECASE.md)** · **[📺 回到上方直接播放 P2 实战视频](#video-demo-p2-zh)**
 
 包含 5 节点 `1 → 3 → 1` 并发 DAG、零冲突函数切片、上游上下文注入（`⌘` 预览）、Claude Code + Antigravity + Codex 并行执行、通知驱动审阅、TODO 捕获与全量回归验收。
 
