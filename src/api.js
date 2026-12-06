@@ -1,3 +1,5 @@
+import { getLang } from './i18n.js';
+
 async function request(url, options = {}) {
   const init = {
     headers: { 'Content-Type': 'application/json' },
@@ -17,7 +19,9 @@ async function request(url, options = {}) {
     }
   }
   if (!response.ok) {
-    const message = (data && data.error) || (typeof data === 'string' ? data : '') || `请求失败 (${response.status})`;
+    const fallback =
+      getLang() === 'en' ? `Request failed (${response.status})` : `请求失败 (${response.status})`;
+    const message = (data && data.error) || (typeof data === 'string' ? data : '') || fallback;
     throw new Error(message);
   }
   return data;
@@ -25,26 +29,61 @@ async function request(url, options = {}) {
 
 // 固定的 CLI 顺序；下拉框与徽标共用这份元数据，保证全站文案一致。
 // `shell` 是本机 Bash 终端，不参与 AI 生成/命名/总结。
+function shellLabel() {
+  return getLang() === 'en' ? 'Bash Terminal' : 'Bash 终端';
+}
+
 export const CLI_OPTIONS = [
   { id: 'claude', label: 'Claude Code', short: 'CC', kicker: 'CLAUDE CODE', isAiCli: true },
   { id: 'agy', label: 'Antigravity (agy)', short: 'AGY', kicker: 'ANTIGRAVITY CLI', isAiCli: true },
   { id: 'codex', label: 'Codex', short: 'CDX', kicker: 'CODEX CLI', isAiCli: true },
-  { id: 'shell', label: 'Bash 终端', short: 'SH', kicker: 'BASH SHELL', isAiCli: false },
+  {
+    id: 'shell',
+    // Getter keeps existing callers correct even before Phase 2 wires useI18n().
+    get label() {
+      return shellLabel();
+    },
+    short: 'SH',
+    kicker: 'BASH SHELL',
+    isAiCli: false,
+  },
 ];
 
 const CLI_META = {
   claude: { id: 'claude', label: 'Claude Code', short: 'CC', kicker: 'CLAUDE CODE', isAiCli: true },
   agy: { id: 'agy', label: 'Antigravity CLI', short: 'AGY', kicker: 'ANTIGRAVITY CLI', isAiCli: true },
   codex: { id: 'codex', label: 'Codex CLI', short: 'CDX', kicker: 'CODEX CLI', isAiCli: true },
-  shell: { id: 'shell', label: 'Bash 终端', short: 'SH', kicker: 'BASH SHELL', isAiCli: false },
+  shell: {
+    id: 'shell',
+    get label() {
+      return shellLabel();
+    },
+    short: 'SH',
+    kicker: 'BASH SHELL',
+    isAiCli: false,
+  },
 };
+
+/** Localized CLI option list (use this in React with the active language). */
+export function cliOptions(lang = getLang()) {
+  return CLI_OPTIONS.map((option) =>
+    option.id === 'shell'
+      ? { ...option, label: lang === 'en' ? 'Bash Terminal' : 'Bash 终端' }
+      : option
+  );
+}
 
 export function isValidCliType(value) {
   return CLI_OPTIONS.some((option) => option.id === value);
 }
 
-export function cliMeta(cliType) {
-  return CLI_META[cliType] || CLI_META.claude;
+export function cliMeta(cliType, lang = getLang()) {
+  const id = CLI_META[cliType] ? cliType : 'claude';
+  const base = CLI_META[id];
+  if (id === 'shell') {
+    return { ...base, label: lang === 'en' ? 'Bash Terminal' : 'Bash 终端' };
+  }
+  return base;
 }
 
 function cliEntry(clis, id) {
@@ -61,12 +100,13 @@ export function cliFound(clis, id) {
   return !entry || entry.found !== false;
 }
 
-export function cliOptionLabel(option, clis) {
+export function cliOptionLabel(option, clis, lang = getLang()) {
+  const notInstalled = lang === 'en' ? ' (not installed)' : '（未安装）';
   // Bash 终端是本机能力，只有后端明确上报 shell 未安装时才标注。
   if (option.id === 'shell') {
-    return clis?.byId?.shell?.found === false ? `${option.label}（未安装）` : option.label;
+    return clis?.byId?.shell?.found === false ? `${option.label}${notInstalled}` : option.label;
   }
-  return cliFound(clis, option.id) ? option.label : `${option.label}（未安装）`;
+  return cliFound(clis, option.id) ? option.label : `${option.label}${notInstalled}`;
 }
 
 export const api = {
@@ -121,7 +161,11 @@ export const api = {
       }
     }
     if (!response.ok) {
-      throw new Error(data?.error || `图片上传失败 (${response.status})`);
+      const fallback =
+        getLang() === 'en'
+          ? `Image upload failed (${response.status})`
+          : `图片上传失败 (${response.status})`;
+      throw new Error(data?.error || fallback);
     }
     return data;
   },

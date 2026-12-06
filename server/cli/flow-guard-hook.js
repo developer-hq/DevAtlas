@@ -29,11 +29,24 @@ const MUTATING_TOOLS = new Set([
 // 各宿主里代表「执行 shell 命令」的工具名（Claude Code 固定为 Bash）。
 const SHELL_TOOL_NAMES = new Set(['bash', 'shell', 'exec', 'runcommand', 'runshell']);
 
-const ASK_HUMAN_DENY_REASON =
+const ASK_HUMAN_DENY_REASON_ZH =
   'DevAtlas A2A Hook 严格限制：上游流控连线未告诉如何使用上游结果。当前处于只读思考模式，你可以用 Read/Glob/Grep 查看共享工作目录中的上游资源，思考后必须向人类提问，禁止擅自修改文件或执行命令。';
 
-const SELF_TRIGGER_DENY_REASON =
+const ASK_HUMAN_DENY_REASON_EN =
+  'DevAtlas A2A Hook restriction: the upstream flow link did not say how to use the upstream result. You are in read-only thinking mode — use Read/Glob/Grep to inspect upstream resources in the shared working directory, then you must ask a human. Do not modify files or run commands.';
+
+const SELF_TRIGGER_DENY_REASON_ZH =
   'DevAtlas A2A Hook 安全拦截：禁止 Agent 直接调用 DevAtlas 流控或终端输入接口，防止死循环与无限递归。';
+
+const SELF_TRIGGER_DENY_REASON_EN =
+  'DevAtlas A2A Hook safety block: agents must not call DevAtlas flow or terminal-input APIs directly, to prevent infinite loops and recursion.';
+
+function wantsEnglish() {
+  return String(process.env.DEVATLAS_LANG || '')
+    .trim()
+    .toLowerCase()
+    .startsWith('en');
+}
 
 // 匹配 DevAtlas 流控 / 连线 / 终端输入接口，以及 `devatlas ... flow ...` 命令。
 const SELF_TRIGGER_RE =
@@ -174,7 +187,7 @@ async function main() {
   if (SHELL_TOOL_NAMES.has(normalizedToolName)) {
     const command = typeof toolInput.command === 'string' ? toolInput.command : '';
     if (command && SELF_TRIGGER_RE.test(command)) {
-      deny(SELF_TRIGGER_DENY_REASON);
+      deny(wantsEnglish() ? SELF_TRIGGER_DENY_REASON_EN : SELF_TRIGGER_DENY_REASON_ZH);
     }
   }
 
@@ -184,7 +197,7 @@ async function main() {
 
   const normalizedTool = toolName.trim().toLowerCase();
   if (MUTATING_TOOLS.has(normalizedTool)) {
-    deny(ASK_HUMAN_DENY_REASON);
+    deny(wantsEnglish() ? ASK_HUMAN_DENY_REASON_EN : ASK_HUMAN_DENY_REASON_ZH);
   }
 
   // Read / Glob / Grep / LS / View / WebFetch / AskUserQuestion 等只读工具放行。

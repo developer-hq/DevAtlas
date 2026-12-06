@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from './i18n.js';
 
 function percentOf(items) {
   if (!items.length) return 0;
@@ -22,6 +23,7 @@ export default function TodoList({
   onDeleteGroup,
   busy = false,
 }) {
+  const { t, isEn } = useI18n();
   const [draft, setDraft] = useState('');
   const [groupDraft, setGroupDraft] = useState('');
   const [addingGroupId, setAddingGroupId] = useState(null);
@@ -36,12 +38,14 @@ export default function TodoList({
   const addRef = useRef(null);
   const groupEditRef = useRef(null);
 
+  const displayTitleOf = (group) =>
+    group.id === 'inbox' || group.title === '收件箱' ? t('todo.inbox') : group.title;
   const list = groups.length
     ? groups
-    : [{ id: 'default', title: '收件箱', createdAt: null }];
+    : [{ id: 'default', title: t('todo.inbox'), createdAt: null }];
   const grouped = list.map((group) => {
     const items = todos.filter((todo) => todo.groupId === group.id);
-    return { ...group, items, percent: percentOf(items) };
+    return { ...group, displayTitle: displayTitleOf(group), items, percent: percentOf(items) };
   });
   const doneCount = todos.filter((todo) => todo.done).length;
   const overall = percentOf(todos);
@@ -112,14 +116,16 @@ export default function TodoList({
 
   function beginGroupEdit(group) {
     setEditingGroupId(group.id);
-    setEditingGroupTitle(group.title);
+    setEditingGroupTitle(group.displayTitle);
   }
 
   function commitGroupEdit() {
     if (!editingGroupId) return;
     const title = editingGroupTitle.trim();
     const current = groups.find((group) => group.id === editingGroupId);
-    if (current && title && title !== current.title) onRenameGroup(editingGroupId, title);
+    const currentTitle =
+      current && (current.id === 'inbox' || current.title === '收件箱') ? t('todo.inbox') : current?.title;
+    if (current && title && title !== currentTitle) onRenameGroup(editingGroupId, title);
     setEditingGroupId(null);
     setEditingGroupTitle('');
   }
@@ -151,8 +157,8 @@ export default function TodoList({
   function removeGroup(group) {
     const count = group.items.length;
     const message = count
-      ? `删除分组「${group.title}」以及里面的 ${count} 条待办？`
-      : `删除分组「${group.title}」？`;
+      ? t('todo.deleteGroupConfirm', { title: group.displayTitle, count })
+      : t('todo.deleteGroupConfirmEmpty', { title: group.displayTitle });
     if (window.confirm(message)) onDeleteGroup(group.id);
   }
 
@@ -162,10 +168,10 @@ export default function TodoList({
         type="button"
         className="todo-head"
         onClick={onToggleOpen}
-        title={open ? '收起 TODO' : '展开 TODO'}
+        title={open ? t('todo.collapse') : t('todo.expand')}
         aria-expanded={open}
       >
-        <span className="rail-kicker">TODO · 手动备忘</span>
+        <span className="rail-kicker">{isEn ? 'TODO · Manual Notes' : 'TODO · 手动备忘'}</span>
         <span className="todo-head-right">
           <span className="todo-count">
             {doneCount}/{todos.length}
@@ -176,7 +182,7 @@ export default function TodoList({
 
       {open && (
         <>
-          <div className="todo-overall" title={`总完成度 ${overall}%`}>
+          <div className="todo-overall" title={t('todo.progress', { percent: overall })}>
             <div className="todo-progress">
               <span style={{ width: `${overall}%` }} />
             </div>
@@ -215,7 +221,7 @@ export default function TodoList({
                       type="button"
                       className="todo-group-chevron"
                       onClick={() => toggleCollapsed(group.id)}
-                      title={isCollapsed ? '展开分组' : '收起分组'}
+                      title={isCollapsed ? t('todo.expandGroup') : t('todo.collapseGroup')}
                       aria-expanded={!isCollapsed}
                     >
                       {isCollapsed ? '▸' : '▾'}
@@ -242,17 +248,17 @@ export default function TodoList({
                       <button
                         type="button"
                         className="todo-group-title"
-                        title="双击重命名分组"
+                        title={t('todo.renameGroupTip')}
                         onDoubleClick={() => beginGroupEdit(group)}
                       >
-                        {group.title}
+                        {group.displayTitle}
                       </button>
                     )}
                     <span className="todo-group-count">{group.items.length}</span>
                     <button
                       type="button"
                       className="todo-group-add"
-                      title={`在「${group.title}」添加待办`}
+                      title={t('todo.addToGroup', { title: group.displayTitle })}
                       onClick={() => {
                         setAddingGroupId(group.id);
                         setDraft('');
@@ -268,7 +274,7 @@ export default function TodoList({
                     <button
                       type="button"
                       className="todo-group-del"
-                      title="删除分组"
+                      title={t('todo.deleteGroup')}
                       onClick={() => removeGroup(group)}
                     >
                       ×
@@ -313,8 +319,8 @@ export default function TodoList({
                               type="button"
                               className="todo-check"
                               onClick={() => onToggle(todo.id, !todo.done)}
-                              title={todo.done ? '标记未完成' : '标记完成'}
-                              aria-label={todo.done ? '标记未完成' : '标记完成'}
+                              title={todo.done ? t('todo.markUndone') : t('todo.markDone')}
+                              aria-label={todo.done ? t('todo.markUndone') : t('todo.markDone')}
                             >
                               {todo.done ? '✓' : ''}
                             </button>
@@ -340,7 +346,7 @@ export default function TodoList({
                               <button
                                 type="button"
                                 className="todo-text"
-                                title="双击编辑，拖拽到其他分组"
+                                title={t('todo.editTip')}
                                 onDoubleClick={() => beginEdit(todo)}
                               >
                                 {todo.text}
@@ -350,8 +356,8 @@ export default function TodoList({
                               type="button"
                               className="todo-del"
                               onClick={() => onDelete(todo.id)}
-                              title="删除这条待办"
-                              aria-label="删除"
+                              title={t('todo.deleteItem')}
+                              aria-label={t('todo.delete')}
                             >
                               ×
                             </button>
@@ -367,7 +373,9 @@ export default function TodoList({
                               ref={addRef}
                               value={draft}
                               onChange={(event) => setDraft(event.target.value)}
-                              placeholder="添加一条待办，Enter 保存"
+                              placeholder={
+                                isEn ? '+ Add todo, Enter to save' : t('todo.addPlaceholder')
+                              }
                               maxLength={300}
                               disabled={busy}
                               onKeyDown={(event) => {
@@ -378,14 +386,18 @@ export default function TodoList({
                                 }
                               }}
                             />
-                            <button type="submit" disabled={!draft.trim() || busy} title="保存">
+                            <button type="submit" disabled={!draft.trim() || busy} title={t('todo.save')}>
                               +
                             </button>
                           </form>
                         )}
 
                         {!group.items.length && !addingGroupId && dragId && (
-                          <p className="todo-empty">放开，放到「{group.title}」</p>
+                          <p className="todo-empty">
+                            {isEn
+                              ? `Drop into “${group.displayTitle}”`
+                              : `放开，放到「${group.displayTitle}」`}
+                          </p>
                         )}
                       </div>
                     </>
@@ -399,20 +411,20 @@ export default function TodoList({
             <input
               value={groupDraft}
               onChange={(event) => setGroupDraft(event.target.value)}
-              placeholder="+ 新建分组，Enter 保存"
+              placeholder={t('todo.addGroupPlaceholder')}
               maxLength={40}
               disabled={busy}
             />
-            <button type="submit" disabled={!groupDraft.trim() || busy} title="新建分组">
+            <button type="submit" disabled={!groupDraft.trim() || busy} title={t('todo.newGroup')}>
               +
             </button>
           </form>
 
           <div className="todo-foot">
-            <span>拖拽到分组 · 双击编辑</span>
+            <span>{isEn ? 'Drag to group · Double-click to edit' : '拖拽到分组 · 双击编辑'}</span>
             {doneCount > 0 && (
-              <button type="button" onClick={() => onClearDone()} title="清除所有已完成">
-                清除已完成
+              <button type="button" onClick={() => onClearDone()} title={t('todo.clearDone')}>
+                {isEn ? 'Clear done' : '清除已完成'}
               </button>
             )}
           </div>

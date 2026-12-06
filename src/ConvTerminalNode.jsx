@@ -3,6 +3,7 @@ import { Handle, NodeResizer, Position } from '@xyflow/react';
 import TerminalView from './TerminalView.jsx';
 import ContextExtractButton from './ContextExtractButton.jsx';
 import { cliMeta } from './api.js';
+import { useI18n } from './i18n.js';
 import { isLive, statusMeta } from './status.js';
 
 const NODE_W = 460;
@@ -15,12 +16,13 @@ const NODE_H = 320;
  * - 终端区域带 nodrag nowheel，滚轮滚日志、框选 Ctrl+C 不会触发画布缩放或节点拖动。
  */
 export default function ConvTerminalNode({ id, data, selected }) {
+  const { t, lang, isEn } = useI18n();
   const conv = data?.conv;
   const node = data?.node;
   const terminalRef = useRef(null);
   if (!conv) return null;
 
-  const meta = statusMeta(conv.status);
+  const meta = statusMeta(conv.status, lang);
   const cli = cliMeta(conv.cliType);
   const isShell = conv.cliType === 'shell';
   const live = data?.live ?? isLive(conv.status);
@@ -37,28 +39,38 @@ export default function ConvTerminalNode({ id, data, selected }) {
   const flowSourceTitle =
     (flowActive && typeof flowActive === 'object'
       ? flowActive.sourceTitle || flowActive.sourceConvTitle
-      : null) || '上游对话';
-  const sessionShort = conv.sessionId ? String(conv.sessionId).slice(0, 8) : '待绑定';
-  const groupTitle = node?.title || '任务组';
+      : null) || t('multiconv.node.upstreamDraft');
+  const sessionShort = conv.sessionId
+    ? String(conv.sessionId).slice(0, 8)
+    : isEn
+      ? 'Pending'
+      : '待绑定';
+  const groupTitle = node?.title || t('multiconv.node.taskGroup');
   const epoch = data?.epoch || 0;
 
   const stop = (event) => event.stopPropagation();
 
   const standbyText = isShell
     ? conv.status === 'exited'
-      ? `上一次 Bash 终端进程已退出${conv.lastExitCode !== null && conv.lastExitCode !== undefined ? `（代码 ${conv.lastExitCode}）` : ''}，重新打开会启动新的本地 Shell。`
+      ? isEn
+        ? `The previous Bash process exited${conv.lastExitCode !== null && conv.lastExitCode !== undefined ? ` (exit code ${conv.lastExitCode})` : ''}. Reopening starts a fresh local shell.`
+        : `上一次 Bash 终端进程已退出${conv.lastExitCode !== null && conv.lastExitCode !== undefined ? `（代码 ${conv.lastExitCode}）` : ''}，重新打开会启动新的本地 Shell。`
       : conv.status === 'stopping'
-        ? '正在结束 Bash 终端进程…'
+        ? t('dock.stoppingShell')
         : conv.status === 'starting'
-          ? '正在打开本地 Bash 终端，稍候…'
-          : '这个对话还没有启动终端。启动后会在这里打开本地 Bash 终端。'
+          ? t('dock.openingShell')
+          : t('dock.idleHintShell')
     : conv.status === 'exited'
-      ? `上一次进程异常退出${conv.lastExitCode !== null && conv.lastExitCode !== undefined ? `（代码 ${conv.lastExitCode}）` : ''}，重新启动会继续同一个 ${cli.label} 会话。`
+      ? isEn
+        ? `The previous process exited unexpectedly${conv.lastExitCode !== null && conv.lastExitCode !== undefined ? ` (exit code ${conv.lastExitCode})` : ''}. Restarting resumes the same ${cli.label} session.`
+        : `上一次进程异常退出${conv.lastExitCode !== null && conv.lastExitCode !== undefined ? `（代码 ${conv.lastExitCode}）` : ''}，重新启动会继续同一个 ${cli.label} 会话。`
       : conv.status === 'stopping'
-        ? `正在结束 ${cli.label} 进程…`
+        ? t('dock.stoppingCli', { cli: cli.label })
         : conv.status === 'starting'
-          ? `正在启动 ${cli.label}，稍候…`
-          : `这个对话还没有启动终端。启动后可以直接在本卡片内操作 ${cli.label}。`;
+          ? t('dock.openingCli', { cli: cli.label })
+          : isEn
+            ? `This conversation has not started yet. Launch to operate ${cli.label} directly inside this card.`
+            : `这个对话还没有启动终端。启动后可以直接在本卡片内操作 ${cli.label}。`;
 
   return (
     <div
@@ -86,28 +98,28 @@ export default function ConvTerminalNode({ id, data, selected }) {
         type="source"
         position={Position.Left}
         className="conv-port conv-port--left"
-        title="上下文连线端口 · 左 · 可拖出也可拖入（双向）"
+        title={isEn ? 'Context link port · Left · drag in or out (bidirectional)' : '上下文连线端口 · 左 · 可拖出也可拖入（双向）'}
       />
       <Handle
         id="right"
         type="source"
         position={Position.Right}
         className="conv-port conv-port--right"
-        title="上下文连线端口 · 右 · 可拖出也可拖入（双向）"
+        title={isEn ? 'Context link port · Right · drag in or out (bidirectional)' : '上下文连线端口 · 右 · 可拖出也可拖入（双向）'}
       />
       <Handle
         id="top"
         type="source"
         position={Position.Top}
         className="conv-port conv-port--top"
-        title="上下文连线端口 · 上 · 可拖出也可拖入（双向）"
+        title={isEn ? 'Context link port · Top · drag in or out (bidirectional)' : '上下文连线端口 · 上 · 可拖出也可拖入（双向）'}
       />
       <Handle
         id="bottom"
         type="source"
         position={Position.Bottom}
         className="conv-port conv-port--bottom"
-        title="上下文连线端口 · 下 · 可拖出也可拖入（双向）"
+        title={isEn ? 'Context link port · Bottom · drag in or out (bidirectional)' : '上下文连线端口 · 下 · 可拖出也可拖入（双向）'}
       />
 
       <header className="conv-node-head">
@@ -120,15 +132,30 @@ export default function ConvTerminalNode({ id, data, selected }) {
           <span className="conv-node-title" title={conv.title}>
             {conv.title}
           </span>
-          <span className="conv-node-session" title={isShell ? '本地 Bash 终端' : `${cli.label} 会话短码`}>
-            {isShell ? '本地 Shell' : `session ${sessionShort}`}
+          <span
+            className="conv-node-session"
+            title={
+              isShell
+                ? isEn
+                  ? 'Local Bash terminal'
+                  : '本地 Bash 终端'
+                : isEn
+                  ? `${cli.label} session short ID`
+                  : `${cli.label} 会话短码`
+            }
+          >
+            {isShell ? t('dock.localShell') : `session ${sessionShort}`}
           </span>
           <span className="conv-node-spacer" />
           <button
             type="button"
             className="conv-head-btn nodrag"
-            title="从复杂画布移除（不删除对话本身）"
-            aria-label="从画布移除"
+            title={
+              isEn
+                ? 'Remove from the multi-conv canvas (the chat itself is kept)'
+                : '从复杂画布移除（不删除对话本身）'
+            }
+            aria-label={t('multiconv.node.remove')}
             onPointerDown={stop}
             onMouseDown={stop}
             onClick={(event) => {
@@ -141,7 +168,10 @@ export default function ConvTerminalNode({ id, data, selected }) {
         </div>
 
         <div className="conv-node-tools nodrag">
-          <span className="conv-node-group" title={`所属任务组：${groupTitle}`}>
+          <span
+            className="conv-node-group"
+            title={t('multiconv.node.groupTitle', { title: groupTitle })}
+          >
             {groupTitle}
           </span>
 
@@ -156,8 +186,12 @@ export default function ConvTerminalNode({ id, data, selected }) {
             <button
               type="button"
               className="conv-tool conv-tool--icon"
-              title="插入图片（支持粘贴 / 拖拽 / 选择文件）"
-              aria-label="插入图片"
+              title={
+                isEn
+                  ? 'Insert image (paste / drag / choose a file)'
+                  : '插入图片（支持粘贴 / 拖拽 / 选择文件）'
+              }
+              aria-label={isEn ? 'Insert image' : '插入图片'}
               disabled={!live || handoffLocked || busy}
               onPointerDown={stop}
               onMouseDown={stop}
@@ -191,7 +225,11 @@ export default function ConvTerminalNode({ id, data, selected }) {
           <button
             type="button"
             className="conv-tool conv-tool--derive"
-            title="在当前任务组派生一个子对话，并自动建立 A → B 草稿连线"
+            title={
+              isEn
+                ? 'Derive a child chat in this task group and create an A → B draft link automatically'
+                : '在当前任务组派生一个子对话，并自动建立 A → B 草稿连线'
+            }
             disabled={busy}
             onPointerDown={stop}
             onMouseDown={stop}
@@ -200,14 +238,14 @@ export default function ConvTerminalNode({ id, data, selected }) {
               data?.onDerive?.();
             }}
           >
-            ↳ 派生
+            ↳ {t('multiconv.node.derive')}
           </button>
 
           {inbound > 0 && live && (
             <button
               type="button"
               className="conv-tool conv-tool--sync"
-              title={`${inbound} 条上游草稿连线待同步，点击立即投递上下文`}
+              title={t('multiconv.node.pendingInbound', { count: inbound })}
               disabled={busy || handoffLocked}
               onPointerDown={stop}
               onMouseDown={stop}
@@ -216,7 +254,7 @@ export default function ConvTerminalNode({ id, data, selected }) {
                 data?.onSync?.();
               }}
             >
-              ⚡ 同步上下文 ({inbound})
+              ⚡ {isEn ? 'Sync context' : '同步上下文'} ({inbound})
             </button>
           )}
 
@@ -227,7 +265,7 @@ export default function ConvTerminalNode({ id, data, selected }) {
               <button
                 type="button"
                 className="conv-tool conv-tool--icon"
-                title={`停止 ${cli.label}`}
+                title={t('dock.stopTip', { cli: cli.label })}
                 disabled={busy || conv.status === 'stopping'}
                 onPointerDown={stop}
                 onMouseDown={stop}
@@ -241,7 +279,7 @@ export default function ConvTerminalNode({ id, data, selected }) {
               <button
                 type="button"
                 className="conv-tool conv-tool--icon"
-                title={`重启 ${cli.label}`}
+                title={isEn ? `Restart ${cli.label}` : `重启 ${cli.label}`}
                 disabled={busy}
                 onPointerDown={stop}
                 onMouseDown={stop}
@@ -257,7 +295,7 @@ export default function ConvTerminalNode({ id, data, selected }) {
             <button
               type="button"
               className="conv-tool conv-tool--icon conv-tool--start"
-              title={`启动 ${cli.label}`}
+              title={t('dock.startTip', { cli: cli.label })}
               disabled={busy || conv.status === 'starting'}
               onPointerDown={stop}
               onMouseDown={stop}
@@ -280,31 +318,38 @@ export default function ConvTerminalNode({ id, data, selected }) {
             {flowGuardActive && (
               <div
                 className="conv-flow-banner conv-flow-banner--guard"
-                title="Hook 只读保护：这条流控连线未指定用法，下游完成思考后必须向人类提问"
+                title={t('dock.hookReadOnly')}
               >
-                <span aria-hidden="true">🛡</span> A2A Hook 只读保护 · 未指定用法，等待向人类提问
+                <span aria-hidden="true">🛡</span>{' '}
+                {isEn
+                  ? 'A2A Hook read-only · no usage specified, waiting to ask a human'
+                  : 'A2A Hook 只读保护 · 未指定用法，等待向人类提问'}
               </div>
             )}
             {flowActive && (
               <div
                 className="conv-flow-banner conv-flow-banner--active"
-                title="正在接收上游 A2A 报告，单线串行处理"
+                title={t('dock.receivingA2a')}
               >
-                <span aria-hidden="true">⏣</span> A2A 接收自「{flowSourceTitle}」· 单线处理中
-                {flowQueueCount > 0 ? `（队列剩余 ${flowQueueCount} 条）` : ''}
+                <span aria-hidden="true">⏣</span>{' '}
+                {isEn
+                  ? `A2A from ${flowSourceTitle} · Processing 1-by-1`
+                  : `A2A 接收自「${flowSourceTitle}」· 单线处理中`}
+                {flowQueueCount > 0 ? t('dock.queueRemaining', { count: flowQueueCount }) : ''}
               </div>
             )}
             {flowPaused && (
               <div
                 className="conv-flow-banner conv-flow-banner--paused"
-                title="A2A 队列已暂停，等待人类回复后继续下一条"
+                title={t('dock.queuePaused')}
               >
-                <span aria-hidden="true">⏸</span> A2A 队列暂停 · 等待人类回复
-                {flowQueueCount > 0 ? `（队列 ${flowQueueCount} 条）` : ''}
+                <span aria-hidden="true">⏸</span>{' '}
+                {isEn ? 'A2A queue paused · waiting for a human reply' : 'A2A 队列暂停 · 等待人类回复'}
+                {flowQueueCount > 0 ? t('dock.queueCount', { count: flowQueueCount }) : ''}
                 <button
                   type="button"
                   className="conv-flow-resume nodrag"
-                  title="继续处理队列中的下一条 A2A 连线"
+                  title={t('dock.resumeQueue')}
                   onPointerDown={stop}
                   onMouseDown={stop}
                   onClick={(event) => {
@@ -312,7 +357,7 @@ export default function ConvTerminalNode({ id, data, selected }) {
                     data?.onResumeFlowQueue?.();
                   }}
                 >
-                  继续下一条
+                  {isEn ? 'Next in queue' : '继续下一条'}
                 </button>
               </div>
             )}
@@ -337,24 +382,27 @@ export default function ConvTerminalNode({ id, data, selected }) {
             <div className="conv-standby-card">
               <div className="conv-standby-badge" style={{ borderColor: meta.color, color: meta.color }}>
                 {conv.status === 'starting'
-                  ? '正在启动'
+                  ? t('dock.starting')
                   : conv.status === 'stopping'
-                    ? '正在停止'
+                    ? t('dock.stopping')
                     : conv.status === 'exited'
-                      ? '异常退出'
-                      : '终端待命'}
+                      ? t('dock.exited')
+                      : t('multiconv.node.standby')}
               </div>
               <h3 className="conv-standby-title">{conv.title}</h3>
               <p className="conv-standby-text">{standbyText}</p>
 
               {inbound > 0 && (
                 <p className="conv-standby-links">
-                  <span aria-hidden="true">⚡</span> 检测到 {inbound} 条待同步上游连线，启动后将自动发送上下文提示词并在回复后固化
+                  <span aria-hidden="true">⚡</span>{' '}
+                  {isEn
+                    ? `${inbound} upstream link(s) pending sync — after launch the context prompt is sent automatically and the link locks on reply`
+                    : `检测到 ${inbound} 条待同步上游连线，启动后将自动发送上下文提示词并在回复后固化`}
                 </p>
               )}
 
               {conv.status === 'starting' || conv.status === 'stopping' ? (
-                <span className="mcw-spinner" aria-label="处理中" />
+                <span className="mcw-spinner" aria-label={isEn ? 'Processing' : '处理中'} />
               ) : (
                 <div className="conv-standby-actions">
                   <button
@@ -368,17 +416,23 @@ export default function ConvTerminalNode({ id, data, selected }) {
                   >
                     {isShell
                       ? conv.status === 'exited' || conv.status === 'stopped'
-                        ? '重新打开 Bash 终端'
-                        : '打开 Bash 终端'
+                        ? t('dock.reopenShell')
+                        : t('dock.openShell')
                       : conv.status === 'exited' || conv.status === 'stopped'
-                        ? `重新启动 ${cli.label}`
-                        : `启动 ${cli.label}`}
+                        ? isEn
+                          ? `Resume ${cli.label}`
+                          : `重新启动 ${cli.label}`
+                        : isEn
+                          ? `Launch ${cli.label}`
+                          : `启动 ${cli.label}`}
                   </button>
                 </div>
               )}
 
               <div className="conv-standby-foot">
-                {isShell ? `本地 Shell · ${meta.label}` : `会话 ${sessionShort} · ${meta.label}`}
+                {isShell
+                  ? `${t('dock.localShell')} · ${meta.label}`
+                  : `${t('dock.session', { short: sessionShort })} · ${meta.label}`}
               </div>
             </div>
           </div>
@@ -388,10 +442,18 @@ export default function ConvTerminalNode({ id, data, selected }) {
           <div className="conv-node-handoff-lock" role="status" aria-live="polite">
             <div className="conv-handoff-card">
               <span className="mcw-spinner" aria-hidden="true" />
-              <strong>正在同步上游上下文</strong>
-              <p>等待 {cli.label} 回复后自动解锁并固化连线…</p>
+              <strong>{isEn ? 'Syncing upstream context' : '正在同步上游上下文'}</strong>
+              <p>
+                {isEn
+                  ? `Waiting for ${cli.label} to reply before unlocking and locking the links…`
+                  : `等待 ${cli.label} 回复后自动解锁并固化连线…`}
+              </p>
               {data?.handoffLinkIds?.length > 0 && (
-                <span className="conv-handoff-token">{data.handoffLinkIds.length} 条连线投递中</span>
+                <span className="conv-handoff-token">
+                  {isEn
+                    ? `${data.handoffLinkIds.length} link(s) delivering`
+                    : `${data.handoffLinkIds.length} 条连线投递中`}
+                </span>
               )}
             </div>
           </div>

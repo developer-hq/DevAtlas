@@ -9,6 +9,8 @@
   <b>简体中文</b>
   &nbsp;·&nbsp;
   <a href="#video-demos-zh">📺 视频演示（P1 & P2）</a>
+  &nbsp;·&nbsp;
+  <a href="#license-zh">MIT License</a>
 </p>
 
 <p>
@@ -270,6 +272,7 @@ DevAtlas 是一个 **100% 本地、直驱原生 CLI 的流程控制面**。它�
 
 - **`✦ AI 生成`——一句话生成整个任务组。** 点顶栏按钮，用自然语言描述工作，DevAtlas 会生成一个可直接推进的任务组 + 任务卡；不会自动创建对话，对话由你手动添加。
 - **`✦ AI 补全`——根据项目状态补全任务卡。** 在 Inspector 内结合项目全局上下文与现有任务卡，生成 *为什么做 / 步骤 / 阻塞 / 下一步*；生成后仍可随意修改。
+- **顶栏 `中 / EN` 一键中英文切换。** 点顶栏语言开关即可整站切换「简体中文 / English」；也可在 **`设置 → 界面语言`** 中设置，或用 `?lang=en` / `DEVATLAS_LANG=en` 强制指定界面语言（演示与截图常用）。
 - **自动命名与停止总结。** 首条需求生成临时标题，首轮回复后提炼为正式标题；主动停止运行中会话时，后台读取真实 transcript 并总结回写任务卡。
 - **并发安全工作文档。** 终端自动注入 `DEVATLAS_SERVER` 与 `DEVATLAS_NODE_ID`，Agent 可通过服务端文件锁安全追加：
   ```bash
@@ -400,3 +403,10 @@ devatlas start /path/to/your-project  # 显式指定目标项目目录
   ```bash
   node server/index.js --check
   ```
+
+---
+
+<a id="license-zh"></a>
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。© 2026 developer-hq

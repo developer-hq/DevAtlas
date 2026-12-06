@@ -3,6 +3,7 @@ import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { CLI_OPTIONS, cliMeta, cliOptionLabel } from './api.js';
 import { activityOf, formatActivity, isLive, statusMeta } from './status.js';
 import { FirstMessageBubble, useFirstMessageTip } from './FirstMessageTip.jsx';
+import { useI18n } from './i18n.js';
 
 // 复杂对话（自身 + 子 CC）的聚合状态：优先展示最需要用户注意的状态。
 const AGGREGATE_ORDER = ['waiting', 'running', 'starting', 'stopping', 'exited', 'stopped'];
@@ -31,6 +32,7 @@ function latestActivity(members) {
 
 export default function NodeCard({ data }) {
   const { node, activeConvId, onDeleteNode, clis, selectedCli, onSelectCli } = data;
+  const { t, isEn, lang } = useI18n();
   const activeCli = selectedCli || 'claude';
   const { tip, show, keepOpen, scheduleHide } = useFirstMessageTip();
   const clickTimerRef = useRef(0);
@@ -120,7 +122,7 @@ export default function NodeCard({ data }) {
   const percent = Math.max(0, Math.min(100, Number(node.taskCard?.percent) || 0));
 
   const requestDelete = () => {
-    if (window.confirm(`删除任务组「${node.title}」及其所有对话？此操作不可撤销。`)) {
+    if (window.confirm(t('node.deleteGroupConfirm', { title: node.title }))) {
       onDeleteNode?.(node.id);
     }
   };
@@ -145,7 +147,7 @@ export default function NodeCard({ data }) {
         className="node-head"
         role="button"
         tabIndex={0}
-        title="拖动移动任务组 · 点击查看详情"
+        title={t('node.dragHint')}
         onClick={() => data.onSelectNode(node.id)}
         onKeyDown={(event) => {
           if (event.key === 'Enter' || event.key === ' ') data.onSelectNode(node.id);
@@ -156,11 +158,11 @@ export default function NodeCard({ data }) {
           {node.title}
         </span>
         <span className="node-count">
-          {liveCount > 0 ? `${liveCount} 运行` : `${conversations.length}`}
+          {liveCount > 0 ? t('node.runningCount', { count: liveCount }) : `${conversations.length}`}
         </span>
         <button
           className="node-delete nodrag"
-          title="删除任务组"
+          title={t('node.deleteGroup')}
           onPointerDown={(event) => event.stopPropagation()}
           onClick={(event) => {
             event.stopPropagation();
@@ -172,25 +174,27 @@ export default function NodeCard({ data }) {
       </div>
 
       <div className="node-meta">
-        <span className="node-subtitle">{node.subtitle || 'TASK GROUP'}</span>
-        {waitingCount > 0 && <span className="node-alert">● {waitingCount} 待处理</span>}
+        <span className="node-subtitle">{node.subtitle || t('node.subtitleFallback')}</span>
+        {waitingCount > 0 && (
+          <span className="node-alert">● {t('node.waitingCount', { count: waitingCount })}</span>
+        )}
       </div>
 
       <div className="task-card">
         <div className="task-top">
-          <span className="task-label">任务卡</span>
+          <span className="task-label">{t('node.taskCard')}</span>
           <span className="task-percent">{percent}%</span>
         </div>
         <div className="task-bar">
           <i style={{ width: `${percent}%` }} />
         </div>
         <div className="task-next" title={node.taskCard?.next || ''}>
-          下一步 · {node.taskCard?.next || '还没有填写下一步'}
+          {t('node.nextPrefix', { title: node.taskCard?.next || t('node.nextPlaceholder') })}
         </div>
       </div>
 
       <div className="conv-list nowheel" ref={listRef} onScroll={measurePins}>
-        {conversations.length === 0 && <div className="conv-empty">还没有对话，点击下方新建</div>}
+        {conversations.length === 0 && <div className="conv-empty">{t('node.emptyChats')}</div>}
         {conversations.map((conv) => {
           const children = childrenByParent.get(conv.id) || [];
           const members = [conv, ...children];
@@ -198,7 +202,7 @@ export default function NodeCard({ data }) {
           const isComplex = conv.windowMode === 'multi' || children.length > 0;
           const meta = statusMeta(isComplex ? aggregateStatus(members) : conv.status);
           const lastActive = isComplex ? latestActivity(members) : activityOf(conv);
-          const convCli = cliMeta(conv.cliType);
+          const convCli = cliMeta(conv.cliType, lang);
           return (
             <div
               key={conv.id}
@@ -229,14 +233,21 @@ export default function NodeCard({ data }) {
                 scheduleHide(0);
                 data.onOpenConv(node.id, conv.id);
               }}
-              onMouseLeave={() => {
+              onMouseLeave={(event) => {
                 setHoveredConvId((current) => (current === conv.id ? null : current));
-                window.clearTimeout(clickTimerRef.current);
                 if (suppressLeaveRef.current) {
                   suppressLeaveRef.current = false;
                   return;
                 }
-                scheduleHide(200);
+                // Hovering a row re-renders the circuit pins, which can fire a
+                // spurious leave/enter pair on the same row. Only treat this as
+                // a real leave when the pointer has actually left the row.
+                const rowEl = event.currentTarget;
+                window.setTimeout(() => {
+                  if (rowEl && rowEl.isConnected && rowEl.matches(':hover')) return;
+                  window.clearTimeout(clickTimerRef.current);
+                  scheduleHide(200);
+                }, 0);
               }}
               onContextMenu={(event) => {
                 event.preventDefault();
@@ -252,7 +263,11 @@ export default function NodeCard({ data }) {
               <span className="conv-info">
                 <span
                   className="conv-title"
-                  title={`${conv.title}${memberCount > 1 ? ` · 内含 ${memberCount - 1} 个子 CC` : ''} · ${formatActivity(lastActive)}`}
+                  title={`${conv.title}${
+                    memberCount > 1
+                      ? ` · ${t('node.childCount', { count: memberCount - 1 })}`
+                      : ''
+                  } · ${formatActivity(lastActive)}`}
                 >
                   {conv.title}
                 </span>
@@ -261,9 +276,9 @@ export default function NodeCard({ data }) {
               {isComplex && (
                 <span
                   className="conv-complex-badge"
-                  title={`复杂多对话画布 · 内含 ${memberCount} 个 CC 终端`}
+                  title={t('node.multiCanvasTitle', { count: memberCount })}
                 >
-                  ◈ {memberCount > 1 ? memberCount : '多对话'}
+                  ◈ {memberCount > 1 ? memberCount : t('node.multiConvBadge')}
                 </span>
               )}
               <span className={`conv-cli-badge cli-${convCli.id}`} title={convCli.label}>
@@ -274,7 +289,7 @@ export default function NodeCard({ data }) {
               </span>
               <button
                 className="conv-delete nodrag"
-                title="删除对话"
+                title={t('node.deleteChat')}
                 onClick={(event) => {
                   event.stopPropagation();
                   data.onDeleteConversation(conv);
@@ -303,7 +318,7 @@ export default function NodeCard({ data }) {
               className={`conv-pin conv-pin--left${rowClass}${hoverClass}`}
               data-conv-id={conv.id}
               style={{ top: pinTop }}
-              title={`「${conv.title}」左电路引脚 · 拖出/拖入建立 Chat A2A 流控连线`}
+              title={t('node.pinLeft', { title: conv.title })}
             />
             <Handle
               id={`conv-r:${conv.id}`}
@@ -312,7 +327,7 @@ export default function NodeCard({ data }) {
               className={`conv-pin conv-pin--right${rowClass}${hoverClass}`}
               data-conv-id={conv.id}
               style={{ top: pinTop }}
-              title={`「${conv.title}」右电路引脚 · 拖出/拖入建立 Chat A2A 流控连线`}
+              title={t('node.pinRight', { title: conv.title })}
             />
           </React.Fragment>
         );
@@ -322,8 +337,8 @@ export default function NodeCard({ data }) {
         <select
           className="cli-select nodrag"
           value={activeCli}
-          title="选择新建对话使用的 CLI"
-          aria-label="选择新建对话使用的 CLI"
+          title={t('node.cliSelectLabel')}
+          aria-label={t('node.cliSelectLabel')}
           onPointerDown={(event) => event.stopPropagation()}
           onMouseDown={(event) => event.stopPropagation()}
           onClick={(event) => event.stopPropagation()}
@@ -331,7 +346,7 @@ export default function NodeCard({ data }) {
         >
           {CLI_OPTIONS.map((option) => (
             <option key={option.id} value={option.id}>
-              {cliOptionLabel(option, clis)}
+              {cliOptionLabel(option, clis, lang)}
             </option>
           ))}
         </select>
@@ -342,7 +357,7 @@ export default function NodeCard({ data }) {
             data.onAddConversation(node.id, activeCli);
           }}
         >
-          <span>+</span> 对话
+          <span>+</span> {isEn ? 'Chat' : '对话'}
         </button>
       </div>
 

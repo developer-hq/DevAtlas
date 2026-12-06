@@ -6,6 +6,7 @@ import {
   getSmoothStepPath,
   Position,
 } from '@xyflow/react';
+import { useI18n } from './i18n.js';
 import { formatActivity } from './status.js';
 
 /* ==========================================================================
@@ -153,12 +154,14 @@ function truncate(text, max = 12) {
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : text;
 }
 
-function modeLabel(mode) {
-  if (!mode) return '自动执行';
+function modeLabel(mode, isEn) {
+  const auto = isEn ? 'Auto-execute' : '自动执行';
+  const ask = isEn ? 'Ask a human' : '向人类提问';
+  if (!mode) return auto;
   const value = String(mode).toLowerCase();
-  if (value.includes('ask') || value.includes('human')) return '向人类提问';
+  if (value.includes('ask') || value.includes('human')) return ask;
   if (value.includes('auto') || value.includes('exec') || value.includes('report')) {
-    return '自动执行';
+    return auto;
   }
   return String(mode);
 }
@@ -180,6 +183,7 @@ export default function ContextLinkEdge({
   selected,
   data,
 }) {
+  const { t, isEn } = useI18n();
   const link = data?.link || {};
   const hasReverse = Boolean(data?.hasReverse);
   const isFlow = link.kind === 'flow';
@@ -267,22 +271,30 @@ export default function ContextLinkEdge({
   // 双向连线时靠方向箭头 + 提示词摘要一眼区分「正向拉取」与「回传」。
   const isReturn = link.direction === 'return';
   const directionGlyph = isReturn ? '↩' : '→';
-  const directionLabel = isReturn ? '回传' : '正向';
+  const directionLabel = isReturn ? t('schematic.return') : t('schematic.forward');
   const promptText = typeof link.prompt === 'string' ? link.prompt.trim() : '';
-  const promptPreview =
-    promptText.length > 0 ? truncate(promptText) : '编辑提示词';
+  const promptPreview = promptText.length > 0 ? truncate(promptText) : t('schematic.editPrompt');
 
   const editTip = promptText
-    ? `${directionLabel}连线提示词：${promptText}\n点击编辑交接提示词`
-    : '编辑这条连线的交接提示词';
+    ? t('schematic.promptEditHint', { direction: directionLabel, prompt: promptText })
+    : t('schematic.promptEditTip');
 
   const lockedAt = link.verifiedAt || link.deliveredAt;
+  const directionValue = isReturn
+    ? isEn
+      ? 'Return (B → A)'
+      : '回传（B → A）'
+    : isEn
+      ? 'Forward (A → B)'
+      : '正向（A → B）';
   const lockedTip = [
-    `连线已固化，不可修改或删除`,
-    `连线方向：${isReturn ? '回传（B → A）' : '正向（A → B）'}`,
-    link.promptToken ? `Token：${link.promptToken}` : '',
-    lockedAt ? `同步时间：${formatActivity(lockedAt)}` : '',
-    link.prompt ? `交接提示词：${link.prompt}` : '交接提示词：使用默认上下文',
+    t('schematic.tooltipLocked'),
+    t('schematic.tooltipDirection', { direction: directionValue }),
+    link.promptToken ? `${isEn ? 'Token: ' : 'Token：'}${link.promptToken}` : '',
+    lockedAt ? t('schematic.tooltipSyncAt', { time: formatActivity(lockedAt) }) : '',
+    link.prompt
+      ? t('schematic.tooltipPrompt', { prompt: link.prompt })
+      : t('schematic.tooltipDefaultPrompt'),
   ]
     .filter(Boolean)
     .join('\n');
@@ -294,18 +306,22 @@ export default function ContextLinkEdge({
   const flowMessageId = flowMeta.messageId || flowMeta.a2aMessageId || null;
   const flowDoneAt = flowMeta.completedAt || flowMeta.deliveredAt || link.flowCompletedAt;
   const flowDoneTip = [
-    `A2A 已送达（1/1），不可再修改`,
-    `执行模式：${modeLabel(flowMeta.mode)}`,
-    flowMessageId ? `messageId：${flowMessageId}` : '',
-    flowDoneAt ? `送达时间：${formatActivity(flowDoneAt)}` : '',
-    promptText ? `流控指令：${promptText}` : '流控指令：未指定（Hook 只读 → 向人类提问）',
+    t('schematic.doneLocked'),
+    t('schematic.modeLabel', { mode: modeLabel(flowMeta.mode, isEn) }),
+    flowMessageId ? `${isEn ? 'messageId: ' : 'messageId：'}${flowMessageId}` : '',
+    flowDoneAt ? t('schematic.deliveredAt', { time: formatActivity(flowDoneAt) }) : '',
+    promptText
+      ? t('schematic.promptLabel', { prompt: promptText })
+      : t('schematic.promptNone'),
   ]
     .filter(Boolean)
     .join('\n');
 
   const blockedReason =
-    flowMeta.blockReason || flowMeta.blockedReason || '上游触发熔断保护';
-  const blockedTip = [`A2A 流控已熔断拦截`, `原因：${blockedReason}`].join('\n');
+    flowMeta.blockReason ||
+    flowMeta.blockedReason ||
+    (isEn ? 'Upstream triggered the circuit breaker' : '上游触发熔断保护');
+  const blockedTip = t('schematic.statusBlocked', { reason: blockedReason });
 
   const idleLabel = promptText ? (
     <>
@@ -313,7 +329,7 @@ export default function ContextLinkEdge({
     </>
   ) : (
     <>
-      <span className="ic-glyph" aria-hidden="true">⏣</span> 流控
+      <span className="ic-glyph" aria-hidden="true">⏣</span> {t('schematic.flow')}
     </>
   );
 
@@ -324,24 +340,24 @@ export default function ContextLinkEdge({
           className="ic-edge-capsule ic-edge-capsule--idle"
           title={
             promptText
-              ? `执行模式：自动执行\n流控指令：${promptText}\n激活后上游完成时下游自动执行`
-              : '执行模式：向人类提问\n未指定用法 → 下游完成思考后向人类提问'
+              ? t('schematic.modeAuto', { prompt: promptText })
+              : t('schematic.modeAsk')
           }
         >
           <span className="ic-chip ic-chip--idle">{idleLabel}</span>
           <button
             type="button"
             className="ic-btn-activate"
-            title="激活这条集成电路流控连线"
+            title={t('schematic.activateTip')}
             onClick={activateFlow}
           >
-            ▶ 激活
+            ▶ {t('schematic.arm')}
           </button>
           <button
             type="button"
             className="ic-btn-edit"
-            title="编辑流控指令"
-            aria-label="编辑流控指令"
+            title={t('schematic.editTip')}
+            aria-label={t('schematic.editTip')}
             onClick={editLink}
           >
             ✎
@@ -349,8 +365,8 @@ export default function ContextLinkEdge({
           <button
             type="button"
             className="ic-btn-switch"
-            title="切换为上下文超链接"
-            aria-label="切换为上下文超链接"
+            title={t('schematic.switchToContext')}
+            aria-label={t('schematic.switchToContext')}
             onClick={(event) => toggleKind(event, 'context')}
           >
             🔗
@@ -358,8 +374,8 @@ export default function ContextLinkEdge({
           <button
             type="button"
             className="ctx-edge-pill ctx-edge-pill--delete"
-            title="删除这条流控连线"
-            aria-label="删除流控连线"
+            title={t('schematic.deleteTip')}
+            aria-label={t('schematic.deleteLabel')}
             onClick={deleteLink}
           >
             ×
@@ -372,18 +388,19 @@ export default function ContextLinkEdge({
       return (
         <div
           className="ic-edge-capsule ic-edge-capsule--armed"
-          title="流控已激活，等待上游对话完成本轮任务后自动向下游传输"
+          title={t('schematic.statusActive')}
         >
           <span className="ic-chip ic-chip--armed">
-            <i className="ic-led" aria-hidden="true" />⏣ 流控激活 · 等上游
+            <i className="ic-led" aria-hidden="true" />⏣{' '}
+            {isEn ? 'Armed · Waiting' : '流控激活 · 等上游'}
           </span>
           <button
             type="button"
             className="ic-btn-deactivate"
-            title="停用这条流控连线"
+            title={t('schematic.statusDeactivateTip')}
             onClick={deactivateFlow}
           >
-            停用
+            {t('schematic.deactivate')}
           </button>
         </div>
       );
@@ -393,10 +410,11 @@ export default function ContextLinkEdge({
       return (
         <div
           className="ic-edge-capsule ic-edge-capsule--queued"
-          title="上游已完成，等待下游空闲（当前轮次结束后自动接收）"
+          title={t('schematic.statusUpstreamDone')}
         >
           <span className="ic-chip ic-chip--queued">
-            <i className="ic-led" aria-hidden="true" />⏣ 上游完成 · 等下游空闲
+            <i className="ic-led" aria-hidden="true" />⏣{' '}
+            {isEn ? 'Queued · waiting' : '上游完成 · 等下游空闲'}
           </span>
         </div>
       );
@@ -406,10 +424,11 @@ export default function ContextLinkEdge({
       return (
         <div
           className="ic-edge-capsule ic-edge-capsule--transmitting"
-          title="正在把上游 A2A 报告传输给下游对话"
+          title={t('schematic.statusTransmitting')}
         >
           <span className="ic-chip ic-chip--transmitting">
-            <i className="ic-led" aria-hidden="true" />⏣ A2A 传输中…
+            <i className="ic-led" aria-hidden="true" />⏣{' '}
+            {isEn ? 'Transmitting…' : 'A2A 传输中…'}
           </span>
         </div>
       );
@@ -418,20 +437,24 @@ export default function ContextLinkEdge({
     if (flowState === 'completed') {
       return (
         <div className="ic-edge-capsule ic-edge-capsule--completed" title={flowDoneTip}>
-          <span className="ic-chip ic-chip--completed">✓ A2A 已送达 (1/1)</span>
+          <span className="ic-chip ic-chip--completed">
+            {isEn ? '✓ A2A 1/1' : '✓ A2A 已送达 (1/1)'}
+          </span>
         </div>
       );
     }
 
     return (
       <div className="ic-edge-capsule ic-edge-capsule--blocked" title={blockedTip}>
-        <span className="ic-chip ic-chip--blocked">⛔ 已拦截</span>
+        <span className="ic-chip ic-chip--blocked">
+          {isEn ? '⛔ Blocked' : '⛔ 已拦截'}
+        </span>
         {!flowImmutable && (
           <button
             type="button"
             className="ctx-edge-pill ctx-edge-pill--delete"
-            title="删除这条被拦截的流控连线"
-            aria-label="删除流控连线"
+            title={t('schematic.deleteBlockedTip')}
+            aria-label={t('schematic.deleteLabel')}
             onClick={deleteLink}
           >
             ×
@@ -600,13 +623,13 @@ export default function ContextLinkEdge({
                     <span className="ctx-edge-dir" aria-hidden="true">
                       {directionGlyph}
                     </span>
-                    🔗 上下文 · {promptPreview}
+                    🔗 {isEn ? 'Context' : '上下文'} · {promptPreview}
                   </button>
                   <button
                     type="button"
                     className="ctx-edge-pill ctx-edge-pill--switch"
-                    title="切换为集成电路流控连线"
-                    aria-label="切换为集成电路流控"
+                    title={t('schematic.switchToFlow')}
+                    aria-label={t('schematic.switchToFlowTip')}
                     onClick={(event) => toggleKind(event, 'flow')}
                   >
                     ⏣
@@ -614,9 +637,9 @@ export default function ContextLinkEdge({
                   <button
                     type="button"
                     className="ctx-edge-pill ctx-edge-pill--delete"
-                    title="删除这条草稿连线"
+                    title={t('schematic.deleteDraftTip')}
                     onClick={deleteLink}
-                    aria-label="删除草稿连线"
+                    aria-label={t('schematic.deleteDraft')}
                   >
                     ×
                   </button>
@@ -626,16 +649,17 @@ export default function ContextLinkEdge({
               {contextStatus === 'delivering' && (
                 <div
                   className="ctx-edge-capsule ctx-edge-capsule--delivering"
-                  title="正在向目标对话投递上游上下文"
+                  title={t('schematic.delivering')}
                 >
                   <span className="ctx-edge-pulse" aria-hidden="true" />
-                  同步上下文中…
+                  {isEn ? 'Syncing context…' : '同步上下文中…'}
                 </div>
               )}
 
               {contextStatus === 'locked' && (
                 <div className="ctx-edge-capsule ctx-edge-capsule--locked" title={lockedTip}>
-                  <span aria-hidden="true">🔗</span> {isReturn ? '已回传' : '已同步'}
+                  <span aria-hidden="true">🔗</span>{' '}
+                  {isReturn ? t('schematic.returnDone') : t('schematic.locked')}
                 </div>
               )}
             </>

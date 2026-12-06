@@ -2,6 +2,7 @@
   "name": "devatlas",
   "private": true,
   "version": "1.0.0",
+  "license": "MIT",
   "description": "DevAtlas · infinite-canvas project control surface for orchestrating Claude Code terminals",
   "bin": {
     "devatlas": "bin/devatlas.js"

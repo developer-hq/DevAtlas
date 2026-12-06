@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useI18n } from './i18n.js';
 
 export default function WorkdocModal({
   open,
@@ -11,6 +12,7 @@ export default function WorkdocModal({
   onSave,
   onInit,
 }) {
+  const { t, isEn } = useI18n();
   const [draft, setDraft] = useState('');
   const [dirty, setDirty] = useState(false);
 
@@ -28,7 +30,9 @@ export default function WorkdocModal({
 
   if (!open) return null;
   const global = mode === 'global';
-  const title = global ? '全局工作文档' : node?.title || '任务组工作文档';
+  const title = global
+    ? t('workdoc.globalTitle')
+    : node?.title || t('workdoc.groupTitle');
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
@@ -37,28 +41,24 @@ export default function WorkdocModal({
           <span className="modal-mark">▤</span>
           <div>
             <h2>{title}</h2>
-            <p>
-              {global
-                ? '所有任务组共享的项目级记忆；新建任务组时会自动调用它。'
-                : '这个任务卡的所有 Claude Code 会话共享此文档，写入自动加锁。'}
-            </p>
+            <p>{global ? t('workdoc.globalSubtitle') : t('workdoc.groupSubtitle')}</p>
           </div>
-          <button className="icon-btn modal-close" onClick={onClose} title="关闭">
+          <button className="icon-btn modal-close" onClick={onClose} title={t('workdoc.close')}>
             ✕
           </button>
         </header>
 
         <div className="doc-toolbar">
           <span className={`doc-path mono ${doc?.error ? 'is-error' : ''}`}>
-            {doc?.path || '读取中…'}
+            {doc?.path || t('workdoc.reading')}
           </span>
           <div className="doc-actions">
             <button className="btn tiny" onClick={onReload} disabled={busy}>
-              重新载入
+              {isEn ? t('workdoc.reload') : '重新载入'}
             </button>
             {!global && onInit && (
               <button className="btn tiny" onClick={onInit} disabled={busy}>
-                {busy ? 'Agent 初始化中…' : 'AI 重新初始化'}
+                {busy ? t('workdoc.agentInitializing') : t('workdoc.aiReinit')}
               </button>
             )}
             <button
@@ -66,7 +66,7 @@ export default function WorkdocModal({
               onClick={() => onSave(draft)}
               disabled={busy || !dirty}
             >
-              保存
+              {t('workdoc.save')}
             </button>
           </div>
         </div>
@@ -79,13 +79,17 @@ export default function WorkdocModal({
             setDraft(event.target.value);
             setDirty(true);
           }}
-          placeholder="# 工作文档…"
+          placeholder={t('workdoc.placeholder')}
         />
 
         <footer className="doc-foot">
-          <span>Markdown · 写入会获取文件锁，避免多个 Agent 互相覆盖</span>
+          <span>
+            {isEn
+              ? 'Markdown · Writes acquire a file lock to prevent concurrent agent overwrites'
+              : 'Markdown · 写入会获取文件锁，避免多个 Agent 互相覆盖'}
+          </span>
           <span className="foot-spacer" />
-          <span>{dirty ? '有未保存的修改' : '已同步'}</span>
+          <span>{dirty ? t('workdoc.unsaved') : t('workdoc.saved')}</span>
           {doc?.error && <span className="doc-error">{doc.error}</span>}
         </footer>
       </div>

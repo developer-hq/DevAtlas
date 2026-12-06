@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { formatActivity } from './status.js';
+import { useI18n } from './i18n.js';
 import { notifCli } from './NotificationPanel.jsx';
 
 const IS_MAC =
@@ -7,26 +8,22 @@ const IS_MAC =
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl+';
 
-const SECTIONS = [
-  { key: 'first', title: '第一轮人类提示词', hint: '1' },
-  { key: 'last', title: '上一轮人类输入提示词', hint: '2' },
-  { key: 'result', title: 'AI 处理结果', hint: '3' },
-];
+const SECTION_KEYS = ['first', 'last', 'result'];
 
-function contentOf(notification, key) {
-  if (!notification) return '（暂无记录）';
+function contentOf(notification, key, noRecord) {
+  if (!notification) return noRecord;
   const value =
     key === 'first'
       ? notification.firstUserPrompt
       : key === 'last'
         ? notification.lastUserPrompt
         : notification.assistantResult;
-  return value && String(value).trim() ? String(value) : '（暂无记录）';
+  return value && String(value).trim() ? String(value) : noRecord;
 }
 
-function previewOf(value) {
+function previewOf(value, noRecord) {
   const flat = String(value || '').replace(/\s+/g, ' ').trim();
-  if (!flat) return '（暂无记录）';
+  if (!flat) return noRecord;
   return flat.length > 46 ? `${flat.slice(0, 46)}…` : flat;
 }
 
@@ -61,9 +58,17 @@ async function copyText(text) {
 }
 
 export default function NotificationModal({ notification, onClose, onOpen }) {
+  const { t, lang } = useI18n();
   const [expanded, setExpanded] = useState({ first: false, last: false, result: false });
   const [copied, setCopied] = useState(null);
   const copyTimer = useRef(null);
+
+  const sections = [
+    { key: 'first', title: t('notif.modal.firstPrompt'), hint: '1' },
+    { key: 'last', title: t('notif.modal.lastInput'), hint: '2' },
+    { key: 'result', title: t('notif.modal.result'), hint: '3' },
+  ];
+  const noRecord = t('notif.modal.noRecord');
 
   // 切换通知时全部折叠，避免上一个通知的展开状态串到新通知上。
   useEffect(() => {
@@ -94,7 +99,7 @@ export default function NotificationModal({ notification, onClose, onOpen }) {
       }
       if (!event.ctrlKey && !event.metaKey && !event.altKey && /^[1-3]$/.test(event.key)) {
         event.preventDefault();
-        const key = SECTIONS[Number(event.key) - 1].key;
+        const key = SECTION_KEYS[Number(event.key) - 1];
         setExpanded((previous) => ({ ...previous, [key]: !previous[key] }));
       }
     };
@@ -104,7 +109,7 @@ export default function NotificationModal({ notification, onClose, onOpen }) {
 
   if (!notification) return null;
 
-  const cli = notifCli(notification);
+  const cli = notifCli(notification, lang);
 
   const toggleSection = (key) => {
     setExpanded((previous) => ({ ...previous, [key]: !previous[key] }));
@@ -124,7 +129,7 @@ export default function NotificationModal({ notification, onClose, onOpen }) {
         className="modal notif-modal"
         role="dialog"
         aria-modal="true"
-        aria-label="完成通知预览"
+        aria-label={t('notif.modal.title')}
         onMouseDown={(event) => event.stopPropagation()}
       >
         <header className="modal-head notif-modal-head">
@@ -134,19 +139,19 @@ export default function NotificationModal({ notification, onClose, onOpen }) {
                 {cli.short}
               </span>
               <span className="notif-modal-path">
-                {notification.nodeTitle || '任务组'} / {notification.convTitle || '对话'}
+                {notification.nodeTitle || t('notif.group')} / {notification.convTitle || t('notif.chat')}
               </span>
             </div>
             <span className="notif-modal-time">{formatActivity(notification.createdAt)}</span>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} title="关闭通知预览">
+          <button type="button" className="icon-btn" onClick={onClose} title={t('notif.modal.close')}>
             ✕
           </button>
         </header>
 
         <div className="modal-body notif-modal-body">
-          {SECTIONS.map((section) => {
-            const content = contentOf(notification, section.key);
+          {sections.map((section) => {
+            const content = contentOf(notification, section.key, noRecord);
             const isOpen = !!expanded[section.key];
             return (
               <div key={section.key} className={`notif-acc ${isOpen ? 'is-open' : ''}`}>
@@ -155,13 +160,13 @@ export default function NotificationModal({ notification, onClose, onOpen }) {
                   className="notif-acc-head"
                   onClick={() => toggleSection(section.key)}
                   aria-expanded={isOpen}
-                  title={isOpen ? '收起这一段' : '展开这一段'}
+                  title={isOpen ? t('notif.modal.collapse') : t('notif.modal.expand')}
                 >
                   <span className="notif-acc-plus" aria-hidden="true">
                     {isOpen ? '−' : '+'}
                   </span>
                   <span className="notif-acc-title">{section.title}</span>
-                  {!isOpen && <span className="notif-acc-preview">{previewOf(content)}</span>}
+                  {!isOpen && <span className="notif-acc-preview">{previewOf(content, noRecord)}</span>}
                   <span className="notif-acc-key">{section.hint}</span>
                 </button>
                 {isOpen && (
@@ -170,9 +175,9 @@ export default function NotificationModal({ notification, onClose, onOpen }) {
                       type="button"
                       className={`notif-acc-copy ${copied === section.key ? 'is-copied' : ''}`}
                       onClick={() => copySection(section.key, content)}
-                      title="复制这一段内容"
+                      title={t('notif.modal.copySection')}
                     >
-                      {copied === section.key ? '已复制' : '复制'}
+                      {copied === section.key ? t('notif.modal.copied') : t('notif.modal.copy')}
                     </button>
                     <pre className="notif-acc-pre">{content}</pre>
                   </div>
@@ -183,13 +188,18 @@ export default function NotificationModal({ notification, onClose, onOpen }) {
         </div>
 
         <footer className="modal-foot notif-modal-foot">
+          <span className="notif-modal-hint">{t('notif.modal.kbdHint')}</span>
           <button
             type="button"
             className="notif-open-link"
             onClick={() => onOpen?.(notification)}
-            title={`直接打开 ${cli.label} 窗口`}
+            title={t('notif.modal.jump', { cli: cli.label })}
           >
-            <span className="notif-open-label">↗ 打开对应 {cli.label} 窗口</span>
+            <span className="notif-open-label">
+              {lang === 'en'
+                ? `↗ ${t('notif.modal.jump', { cli: cli.label })}`
+                : `↗ 打开对应 ${cli.label} 窗口`}
+            </span>
             <kbd>Enter</kbd>
             <kbd>{`${MOD_KEY}O`}</kbd>
           </button>

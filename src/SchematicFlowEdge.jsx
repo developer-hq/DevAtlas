@@ -2,6 +2,7 @@ import React from 'react';
 import { BaseEdge, EdgeLabelRenderer, Position } from '@xyflow/react';
 import { formatActivity } from './status.js';
 import { resolveLinkFlowState } from './ContextLinkEdge.jsx';
+import { useI18n } from './i18n.js';
 
 /* ==========================================================================
    M7120 电气控制原理图风格的主画布 Chat → Chat A2A 流控连线
@@ -58,12 +59,12 @@ function truncate(text, max = 12) {
   return chars.length > max ? `${chars.slice(0, max).join('')}…` : String(text || '');
 }
 
-function modeLabel(mode) {
-  if (!mode) return '自动执行';
+function modeLabel(mode, t) {
+  if (!mode) return t('schematic.autoExec');
   const value = String(mode).toLowerCase();
-  if (value.includes('ask') || value.includes('human')) return '向人类提问';
+  if (value.includes('ask') || value.includes('human')) return t('schematic.askHuman');
   if (value.includes('auto') || value.includes('exec') || value.includes('report')) {
-    return '自动执行';
+    return t('schematic.autoExec');
   }
   return String(mode);
 }
@@ -202,6 +203,7 @@ export default function SchematicFlowEdge({
   selected,
   data,
 }) {
+  const { t, isEn } = useI18n();
   const link = data?.link || {};
   const flowState = data?.flowState || resolveLinkFlowState(link, data?.globalFlowState);
   const laneIndex = Number(data?.laneIndex) || 0;
@@ -226,17 +228,19 @@ export default function SchematicFlowEdge({
   const messageId = flowMeta.messageId || flowMeta.a2aMessageId || null;
   const doneAt = flowMeta.completedAt || flowMeta.deliveredAt || link.flowCompletedAt;
   const blockedReason =
-    flowMeta.blockReason || flowMeta.blockedReason || '上游触发熔断保护';
+    flowMeta.blockReason ||
+    flowMeta.blockedReason ||
+    (isEn ? 'upstream triggered the circuit breaker' : '上游触发熔断保护');
 
   const idleTip = promptText
-    ? `执行模式：自动执行\n流控指令：${promptText}\n激活后上游完成时下游自动执行`
-    : '执行模式：向人类提问\n未指定用法 → 下游完成思考后向人类提问';
+    ? t('schematic.modeAuto', { prompt: promptText })
+    : t('schematic.modeAsk');
   const completedTip = [
-    'A2A 已送达（1/1），不可再修改',
-    `执行模式：${modeLabel(flowMeta.mode)}`,
-    messageId ? `messageId：${messageId}` : '',
-    doneAt ? `送达时间：${formatActivity(doneAt)}` : '',
-    promptText ? `流控指令：${promptText}` : '流控指令：未指定（Hook 只读 → 向人类提问）',
+    t('schematic.doneLocked'),
+    t('schematic.modeLabel', { mode: modeLabel(flowMeta.mode, t) }),
+    messageId ? `messageId: ${messageId}` : '',
+    doneAt ? t('schematic.deliveredAt', { time: formatActivity(doneAt) }) : '',
+    promptText ? t('schematic.promptLabel', { prompt: promptText }) : t('schematic.promptNone'),
   ]
     .filter(Boolean)
     .join('\n');
@@ -264,21 +268,21 @@ export default function SchematicFlowEdge({
         <div className="schematic-capsule schematic-capsule--idle" title={idleTip}>
           <span className="schematic-chip">
             <span className="schematic-glyph" aria-hidden="true">⏣</span>
-            {promptText ? truncate(promptText, 6) : '流控'}
+            {promptText ? truncate(promptText, isEn ? 14 : 6) : t('schematic.flow')}
           </span>
           <button
             type="button"
             className="schematic-btn-activate"
-            title="激活这条 A2A 电路流控连线"
+            title={t('schematic.activateTip')}
             onClick={activate}
           >
-            ▶激活
+            ▶ {t('schematic.arm')}
           </button>
           <button
             type="button"
             className="schematic-btn-icon"
-            title="编辑 A2A 流控指令"
-            aria-label="编辑 A2A 流控指令"
+            title={t('schematic.editTip')}
+            aria-label={t('schematic.edit')}
             onClick={edit}
           >
             ✎
@@ -286,8 +290,8 @@ export default function SchematicFlowEdge({
           <button
             type="button"
             className="schematic-btn-icon schematic-btn-del"
-            title="删除这条 A2A 电路流控连线"
-            aria-label="删除流控连线"
+            title={t('schematic.deleteTip')}
+            aria-label={t('schematic.deleteLabel')}
             onClick={remove}
           >
             ×
@@ -300,18 +304,18 @@ export default function SchematicFlowEdge({
       return (
         <div
           className="schematic-capsule schematic-capsule--armed"
-          title="流控已激活，等待上游对话完成本轮任务后自动向下游传输"
+          title={t('schematic.statusActive')}
         >
           <span className="schematic-chip">
-            <i className="schematic-led" aria-hidden="true" />⏣ 激活·等上游
+            <i className="schematic-led" aria-hidden="true" />⏣ {t('schematic.armedWaiting')}
           </span>
           <button
             type="button"
             className="schematic-btn-deactivate"
-            title="停用这条流控连线"
+            title={t('schematic.statusDeactivateTip')}
             onClick={deactivate}
           >
-            停用
+            {t('schematic.deactivate')}
           </button>
         </div>
       );
@@ -321,10 +325,10 @@ export default function SchematicFlowEdge({
       return (
         <div
           className="schematic-capsule schematic-capsule--queued"
-          title="上游已完成，等待下游空闲（当前轮次结束后自动接收）"
+          title={t('schematic.statusUpstreamDone')}
         >
           <span className="schematic-chip">
-            <i className="schematic-led" aria-hidden="true" />⏣ 等下游空闲
+            <i className="schematic-led" aria-hidden="true" />⏣ {t('schematic.queued')}
           </span>
         </div>
       );
@@ -334,10 +338,10 @@ export default function SchematicFlowEdge({
       return (
         <div
           className="schematic-capsule schematic-capsule--transmitting"
-          title="正在把上游 A2A 报告传输给下游对话"
+          title={t('schematic.statusTransmitting')}
         >
           <span className="schematic-chip">
-            <i className="schematic-led" aria-hidden="true" />⏣ A2A 传输中…
+            <i className="schematic-led" aria-hidden="true" />⏣ {t('schematic.transmitting')}…
           </span>
         </div>
       );
@@ -346,19 +350,22 @@ export default function SchematicFlowEdge({
     if (flowState === 'completed') {
       return (
         <div className="schematic-capsule schematic-capsule--completed" title={completedTip}>
-          <span className="schematic-chip">✓ A2A 1/1</span>
+          <span className="schematic-chip">{t('schematic.done')}</span>
         </div>
       );
     }
 
     return (
-      <div className="schematic-capsule schematic-capsule--blocked" title={`A2A 流控已熔断拦截\n原因：${blockedReason}`}>
-        <span className="schematic-chip">⛔ 已拦截</span>
+      <div
+        className="schematic-capsule schematic-capsule--blocked"
+        title={t('schematic.statusBlocked', { reason: blockedReason })}
+      >
+        <span className="schematic-chip">⛔ {t('schematic.blocked')}</span>
         <button
           type="button"
           className="schematic-btn-icon schematic-btn-del"
-          title="删除这条被拦截的流控连线"
-          aria-label="删除流控连线"
+          title={t('schematic.deleteBlockedTip')}
+          aria-label={t('schematic.deleteLabel')}
           onClick={remove}
         >
           ×

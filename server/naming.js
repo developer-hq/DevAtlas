@@ -6,6 +6,14 @@ const ai = require('./ai');
 let broadcastState = () => {};
 let jobs = new Set();
 
+function isEnglish() {
+  try {
+    return store.getLanguage(store.get()) === 'en';
+  } catch {
+    return false;
+  }
+}
+
 function init(options = {}) {
   if (typeof options.broadcast === 'function') broadcastState = options.broadcast;
 }
@@ -23,10 +31,23 @@ function clean(text) {
 }
 
 function genericTitle(title) {
-  return /^(新对话|未命名对话|对话\s*\d+|会话\s*\d+|task\s*\d+)$/i.test(String(title || '').trim());
+  return /^(新对话|未命名对话|对话\s*\d+|会话\s*\d+|task\s*\d+|new chat|untitled chat|chat\s*\d+)$/i.test(
+    String(title || '').trim()
+  );
 }
 
 function fallbackTitle(prompt) {
+  if (isEnglish()) {
+    let text = clean(prompt)
+      .replace(/^(please|help me|help|i want to|i need to|can you|could you|would you)\s+/gi, '')
+      .replace(/^[:;,.!\s]+/, '');
+    if (!text) text = clean(prompt) || 'New Chat';
+    const first = text.split(/[.!?;\n]/)[0];
+    const clause = first.split(/[,;]/)[0];
+    const picked = clause.length >= 12 ? clause : first;
+    const title = Array.from(picked.trim()).slice(0, 60).join('').trim();
+    return Array.from(title).length >= 2 ? title : 'New Chat';
+  }
   let text = clean(prompt)
     .replace(/^(请|麻烦|帮我|帮忙|需要|我想|我要|能不能|可以)\s*/g, '')
     .replace(/^[：:，,。.\s]+/, '');
@@ -72,16 +93,27 @@ async function suggestTitle(conv, node) {
   const provider = registry.get(conv.cliType);
   const transcript = provider.readTranscript(resolveCwd(node), conv.sessionId);
   if (!transcript.found || !transcript.assistant) return null;
-  const prompt = [
-    `你在给一个 ${provider.label} 会话起标题。`,
-    '根据下面第一轮对话，输出一个 6-16 个汉字的标题，概括这次对话要完成的事。',
-    '只输出标题本身：不要引号、不要句号、不要解释、不要 Markdown。',
-    '',
-    `用户需求：${transcript.user.slice(0, 1200) || conv.firstPrompt || ''}`,
-    `${provider.label} 回复摘要：${transcript.assistant.slice(0, 1600)}`,
-    '',
-    '标题：',
-  ].join('\n');
+  const prompt = isEnglish()
+    ? [
+        `You are naming a ${provider.label} session.`,
+        'Based on the first round below, output a 2-6 word title that summarizes what this conversation will accomplish.',
+        'Output the title only: no quotes, no trailing period, no explanation, no Markdown.',
+        '',
+        `User request: ${transcript.user.slice(0, 1200) || conv.firstPrompt || ''}`,
+        `${provider.label} reply summary: ${transcript.assistant.slice(0, 1600)}`,
+        '',
+        'Title:',
+      ].join('\n')
+    : [
+        `你在给一个 ${provider.label} 会话起标题。`,
+        '根据下面第一轮对话，输出一个 6-16 个汉字的标题，概括这次对话要完成的事。',
+        '只输出标题本身：不要引号、不要句号、不要解释、不要 Markdown。',
+        '',
+        `用户需求：${transcript.user.slice(0, 1200) || conv.firstPrompt || ''}`,
+        `${provider.label} 回复摘要：${transcript.assistant.slice(0, 1600)}`,
+        '',
+        '标题：',
+      ].join('\n');
   const settings = store.get().settings || {};
   const res = await ai.runCli(prompt, settings, {
     cliType: conv.cliType,
@@ -92,7 +124,8 @@ async function suggestTitle(conv, node) {
   title = title.replace(/^["'“”‘’]+|["'“”‘’]+$/g, '').replace(/[。.！!？?]+$/g, '').trim();
   title = title.split(/\r?\n/)[0].trim();
   const length = Array.from(title).length;
-  if (length < 2 || length > 28) return null;
+  const maxLength = isEnglish() ? 60 : 28;
+  if (length < 2 || length > maxLength) return null;
   return title;
 }
 

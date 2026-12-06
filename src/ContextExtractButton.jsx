@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from './api.js';
+import { useI18n } from './i18n.js';
 import './ContextExtractButton.css';
 
 const IS_MAC =
@@ -49,6 +50,7 @@ export default function ContextExtractButton({
   onNotify,
   onExtracted,
 }) {
+  const { t, isEn } = useI18n();
   const [hovered, setHovered] = useState(false);
   const [focused, setFocused] = useState(false);
   const [value, setValue] = useState('');
@@ -96,7 +98,10 @@ export default function ContextExtractButton({
     async (rawPrompt = '') => {
       if (busyRef.current) return;
       if (!convId) {
-        onNotify?.('请先选择一个对话再提取上下文', 'error');
+        onNotify?.(
+          isEn ? 'Select a chat before extracting context' : '请先选择一个对话再提取上下文',
+          'error'
+        );
         return;
       }
 
@@ -111,15 +116,27 @@ export default function ContextExtractButton({
 
       try {
         if (typeof api.extractContext !== 'function') {
-          throw new Error('上下文提取接口尚未就绪，请更新后端后重试');
+          throw new Error(
+            isEn
+              ? 'The context extraction API is not ready — update the backend and retry'
+              : '上下文提取接口尚未就绪，请更新后端后重试'
+          );
         }
 
         const result = await api.extractContext(convId, prompt);
         const text = typeof result === 'string' ? result : result?.text;
-        if (!text || !String(text).trim()) throw new Error('没有可复制的上下文');
+        if (!text || !String(text).trim()) {
+          throw new Error(isEn ? 'No context available to copy' : '没有可复制的上下文');
+        }
 
         const ok = await writeClipboard(String(text));
-        if (!ok) throw new Error('写入剪贴板失败，请检查浏览器剪贴板权限');
+        if (!ok) {
+          throw new Error(
+            isEn
+              ? 'Failed to write to the clipboard — check browser permissions'
+              : '写入剪贴板失败，请检查浏览器剪贴板权限'
+          );
+        }
 
         onExtracted?.({ text: String(text), token: result?.token });
         setCopied(true);
@@ -129,18 +146,18 @@ export default function ContextExtractButton({
         }, 1800);
         onNotify?.(
           prompt
-            ? `已复制上下文 + 自定义提示词，可直接 ${MOD_KEY}V`
-            : `已复制上下文，可直接 ${MOD_KEY}V`,
+            ? t('multiconv.extract.doneWithPrompt', { key: MOD_KEY })
+            : t('multiconv.extract.done', { key: MOD_KEY }),
           'ok'
         );
       } catch (error) {
-        onNotify?.(error?.message || '提取上下文失败', 'error');
+        onNotify?.(error?.message || t('multiconv.extract.failed'), 'error');
       } finally {
         busyRef.current = false;
         setLoading(false);
       }
     },
-    [convId, onExtracted, onNotify]
+    [convId, isEn, onExtracted, onNotify, t]
   );
 
   const handleKeyDown = (event) => {
@@ -169,12 +186,18 @@ export default function ContextExtractButton({
   };
 
   const stateClass = copied ? 'state-copied' : loading ? 'state-loading' : '';
-  const label = copied ? '已复制' : loading ? '提取中…' : '提取上下文';
+  const label = copied
+    ? t('common.copied')
+    : loading
+      ? t('multiconv.extract.extracting')
+      : t('multiconv.extract.title');
   const tooltip = !convId
-    ? '未选择对话'
+    ? t('multiconv.extract.empty')
     : convTitle
-      ? `提取「${convTitle}」的上下文到剪贴板`
-      : '提取上下文到剪贴板';
+      ? t('multiconv.extract.tip', { title: convTitle })
+      : isEn
+        ? 'Extract context to the clipboard'
+        : '提取上下文到剪贴板';
 
   return (
     <div
@@ -232,10 +255,10 @@ export default function ContextExtractButton({
             className="ctx-extract-input"
             type="text"
             value={value}
-            placeholder="自定义提取提示词…"
-            title="回车提取并复制 · Esc 清空"
+            placeholder={t('multiconv.extract.placeholder')}
+            title={t('multiconv.extract.hint')}
             spellCheck={false}
-            aria-label="自定义提取提示词，回车提取并复制"
+            aria-label={t('multiconv.extract.hintTip')}
             onChange={(event) => setValue(event.target.value)}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
@@ -247,8 +270,8 @@ export default function ContextExtractButton({
             <button
               type="button"
               className="ctx-extract-clear"
-              title="清空提示词"
-              aria-label="清空提示词"
+              title={t('multiconv.extract.clear')}
+              aria-label={t('multiconv.extract.clear')}
               onClick={handleClear}
               onPointerDown={(event) => event.stopPropagation()}
               onMouseDown={(event) => event.stopPropagation()}

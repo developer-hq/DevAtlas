@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
+import { useI18n } from './i18n.js';
 
 const IS_MAC =
   typeof navigator !== 'undefined' &&
@@ -10,15 +11,10 @@ const CLI_PLACEHOLDER = IS_MAC
   : '%APPDATA%\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js';
 const PROJECT_PLACEHOLDER = IS_MAC ? '/Users/you/Projects/my-app' : 'C:\\path\\to\\project';
 
-const MODES = [
-  ['default', 'default · 每次询问'],
-  ['acceptEdits', 'acceptEdits · 自动接受文件修改'],
-  ['plan', 'plan · 只读规划'],
-  ['dontAsk', "dontAsk · 不询问（可能失败）"],
-  ['bypassPermissions', 'bypassPermissions · 跳过全部权限'],
-];
+const MODE_KEYS = ['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'];
 
 export default function SettingsDialog({ open, state, claude, onClose, onSaved, onClaudeChange }) {
+  const { t, lang, setLang } = useI18n();
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -34,13 +30,24 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
       autoTrust: settings.autoTrust !== false,
       claudeCli: settings.claudeCli || '',
       projectRoot: state.project?.root || '',
+      language: settings.language === 'en' || settings.language === 'zh' ? settings.language : lang,
     });
     setError('');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, state.settings, state.project]);
 
   if (!open || !form) return null;
 
   const update = (patch) => setForm((current) => ({ ...current, ...patch }));
+  const cliPlaceholder =
+    lang === 'en' && IS_MAC
+      ? '/opt/homebrew/bin/claude or ~/.local/bin/claude'
+      : CLI_PLACEHOLDER;
+
+  const changeLanguage = (value) => {
+    update({ language: value });
+    setLang(value);
+  };
 
   const recheck = async () => {
     setChecking(true);
@@ -65,7 +72,9 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
         autoTrust: form.autoTrust,
         claudeCli: form.claudeCli.trim(),
         projectRoot: form.projectRoot.trim(),
+        language: form.language,
       });
+      setLang(form.language);
       onSaved?.();
       onClose();
     } catch (err) {
@@ -80,29 +89,48 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
       <div className="modal" onMouseDown={(event) => event.stopPropagation()}>
         <header className="modal-head">
           <div>
-            <span className="kicker">SETTINGS</span>
-            <h2>项目与 Claude Code</h2>
+            <span className="kicker">{t('settings.title')}</span>
+            <h2>{lang === 'en' ? 'Project & Claude Code' : '项目与 Claude Code'}</h2>
           </div>
-          <button className="icon-btn" onClick={onClose}>
+          <button className="icon-btn" onClick={onClose} title={t('settings.close')}>
             ✕
           </button>
         </header>
 
         <div className="modal-body">
           <section className="form-section">
+            <h3>{t('settings.interfaceLanguage')}</h3>
+            <label className="field">
+              <span>
+                {lang === 'en' ? 'Interface Language' : '界面语言 / Interface Language'}
+              </span>
+              <select value={form.language} onChange={(event) => changeLanguage(event.target.value)}>
+                <option value="zh">
+                  {lang === 'en' ? 'Chinese (Simplified)' : '简体中文 (Chinese)'}
+                </option>
+                <option value="en">English</option>
+              </select>
+              <small>{t('settings.languageHint')}</small>
+            </label>
+          </section>
+
+          <section className="form-section">
             <h3>Claude Code</h3>
             <div className={`claude-card ${claude?.found ? 'ok' : 'bad'}`}>
               <div className="claude-line">
                 <i />
-                <strong>{claude?.found ? 'CLI 已找到' : '未找到 CLI'}</strong>
+                <strong>{claude?.found ? t('settings.cliFound') : t('settings.cliNotFound')}</strong>
                 <button className="btn tiny" onClick={recheck} disabled={checking}>
-                  {checking ? '检测中…' : '重新检测'}
+                  {checking ? t('settings.checking') : t('settings.recheck')}
                 </button>
               </div>
               {claude?.found ? (
                 <>
                   <code>{claude.cli}</code>
-                  <span className="muted">版本 {claude.version || 'unknown'} · Node {claude.node}</span>
+                  <span className="muted">
+                    {t('settings.version', { version: claude.version || t('common.unknown') })} · Node{' '}
+                    {claude.node}
+                  </span>
                 </>
               ) : (
                 <p>{claude?.hint}</p>
@@ -110,34 +138,40 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
             </div>
 
             <label className="field">
-              <span>Claude CLI 路径（留空自动查找）</span>
+              <span>
+                {lang === 'en' ? 'Claude CLI path (leave blank to auto-detect)' : 'Claude CLI 路径（留空自动查找）'}
+              </span>
               <input
                 value={form.claudeCli}
                 onChange={(event) => update({ claudeCli: event.target.value })}
-                placeholder={CLI_PLACEHOLDER}
+                placeholder={cliPlaceholder}
               />
             </label>
 
             <label className="field">
-              <span>模型</span>
+              <span>{t('settings.model')}</span>
               <input
                 value={form.model}
                 onChange={(event) => update({ model: event.target.value })}
-                placeholder="留空使用 Claude Code 配置；例如 glm-5.2 / opus / sonnet"
+                placeholder={t('settings.modelPlaceholder')}
               />
-              <small>每个终端启动时通过 --model 传入。</small>
+              <small>
+                {lang === 'en'
+                  ? 'Passed to each terminal via --model when it starts.'
+                  : '每个终端启动时通过 --model 传入。'}
+              </small>
             </label>
 
             <label className="field">
-              <span>权限模式</span>
+              <span>{t('settings.permissionMode')}</span>
               <select
                 value={form.permissionMode}
                 onChange={(event) => update({ permissionMode: event.target.value })}
                 disabled={form.skipPermissions}
               >
-                {MODES.map(([value, label]) => (
-                  <option key={value} value={value}>
-                    {label}
+                {MODE_KEYS.map((mode) => (
+                  <option key={mode} value={mode}>
+                    {t(`settings.permission.${mode}`)}
                   </option>
                 ))}
               </select>
@@ -150,8 +184,12 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
                 onChange={(event) => update({ skipPermissions: event.target.checked })}
               />
               <span>
-                使用 --dangerously-skip-permissions
-                <small>所有工具调用不再询问。只建议在可信的本地项目里开启。</small>
+                {lang === 'en' ? t('settings.skipPermissions') : '使用 --dangerously-skip-permissions'}
+                <small>
+                  {lang === 'en'
+                    ? 'All tool calls run without asking. Only enable this in trusted local projects.'
+                    : '所有工具调用不再询问。只建议在可信的本地项目里开启。'}
+                </small>
               </span>
             </label>
 
@@ -162,22 +200,30 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
                 onChange={(event) => update({ autoTrust: event.target.checked })}
               />
               <span>
-                自动信任工作目录
-                <small>写入 ~/.claude.json 的 hasTrustDialogAccepted，跳过首次启动的信任弹窗（会先备份配置）。</small>
+                {lang === 'en' ? t('settings.autoTrust') : '自动信任工作目录'}
+                <small>
+                  {lang === 'en'
+                    ? 'Writes hasTrustDialogAccepted to ~/.claude.json to skip the first-launch trust prompt (the config is backed up first).'
+                    : '写入 ~/.claude.json 的 hasTrustDialogAccepted，跳过首次启动的信任弹窗（会先备份配置）。'}
+                </small>
               </span>
             </label>
           </section>
 
           <section className="form-section">
-            <h3>项目</h3>
+            <h3>{lang === 'en' ? 'Project' : '项目'}</h3>
             <label className="field">
-              <span>项目根目录</span>
+              <span>{t('settings.projectRoot')}</span>
               <input
                 value={form.projectRoot}
                 onChange={(event) => update({ projectRoot: event.target.value })}
                 placeholder={PROJECT_PLACEHOLDER}
               />
-              <small>所有任务组的相对工作目录都基于这里。修改后建议重启正在运行的终端。</small>
+              <small>
+                {lang === 'en'
+                  ? 'Relative working directories for every task group are based here. Restart running terminals after changing it.'
+                  : '所有任务组的相对工作目录都基于这里。修改后建议重启正在运行的终端。'}
+              </small>
             </label>
             <div className="info-grid">
               <div>
@@ -185,7 +231,7 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
                 <code>data/state.json</code>
               </div>
               <div>
-                <span>终端日志</span>
+                <span>{lang === 'en' ? 'Terminal logs' : '终端日志'}</span>
                 <code>data/logs/*.log</code>
               </div>
             </div>
@@ -196,10 +242,10 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
 
         <footer className="modal-foot">
           <button className="btn" onClick={onClose}>
-            取消
+            {t('common.cancel')}
           </button>
           <button className="btn primary" onClick={save} disabled={saving}>
-            {saving ? '保存中…' : '保存设置'}
+            {saving ? t('settings.saving') : t('settings.save')}
           </button>
         </footer>
       </div>

@@ -29,12 +29,16 @@ const TERMINAL_GONE = ['exited', 'stopped', 'stopping'];
 const LIVE_PTY = ['waiting', 'running', 'starting'];
 
 const NEED_HUMAN_RE =
-  /请.*确认|请.*指示|需要.*确认|向人类提问|A2A_NEED_HUMAN|请问您|你希望我/;
+  /请.*确认|请.*指示|需要.*确认|向人类提问|A2A_NEED_HUMAN|请问您|你希望我|please confirm|need (?:your )?confirmation|should i|would you like|let me know how|waiting for your (?:input|confirmation)/i;
 
 const GUARD_REASON_ASK_HUMAN =
   '上游流控连线未指定如何使用结果，Hook 强制只读保护：仅允许读取工作目录资源并向人类提问，禁止擅自修改代码或执行命令。';
 const GUARD_REASON_AUTO_EXEC =
   'A2A 自动执行模式：禁止调用 DevAtlas 流控 API 递归触发其他会话。';
+const GUARD_REASON_ASK_HUMAN_EN =
+  'The upstream flow link did not specify how to use the result. Hook read-only protection is active: you may only read resources in the working directory and ask a human; do not modify code or run commands.';
+const GUARD_REASON_AUTO_EXEC_EN =
+  'A2A auto-execute mode: do not call the DevAtlas flow API to recursively trigger other sessions.';
 
 function asId(value) {
   return String(value == null ? '' : value).trim();
@@ -110,6 +114,19 @@ function createFlowController(options = {}) {
       return path.join(process.cwd(), 'data');
     }
   })();
+
+  function isEnglish() {
+    try {
+      return typeof storeRef.getLanguage === 'function' && storeRef.getLanguage(storeRef.get()) === 'en';
+    } catch {
+      return false;
+    }
+  }
+
+  /** Pick the English or Chinese variant for human-visible flow text. */
+  function pick(en, zh) {
+    return isEnglish() ? en : zh;
+  }
 
   // ---------------- 内存状态 ----------------
 
@@ -357,14 +374,48 @@ function createFlowController(options = {}) {
     sourceCwd,
     transcriptFile,
   }) {
+    const en = isEnglish();
     const cliLabel = (provider && provider.label) || sourceConv.cliType || 'CLI';
     const sourceSummary =
       String((turnInfo && turnInfo.assistantResult) || '').trim() ||
       readLatestAssistant(sourceConv, sourceCwd, provider) ||
       String((link.flowMeta && link.flowMeta.sourceSummarySnippet) || '').trim() ||
-      '（上游本轮没有可见文本总结，请自行阅读记录文件）';
+      (en
+        ? '(The upstream produced no visible text summary this round; read the transcript file yourself.)'
+        : '（上游本轮没有可见文本总结，请自行阅读记录文件）');
     const sharedDir = sourceCwd || resolveCwd(targetConv.node) || '';
-    const transcript = transcriptFile || '（暂无记录文件）';
+    const transcript = transcriptFile || (en ? '(no transcript file yet)' : '（暂无记录文件）');
+
+    if (en) {
+      const parts = [
+        `[${link.promptToken}] DevAtlas A2A Flow Message`,
+        mode === 'auto_exec'
+          ? 'Execution mode: auto-execute · handle only this link'
+          : 'Execution mode: ask-human mode · Hook is strictly read-only',
+        `- A2A message ID: ${a2aMessageId}`,
+        `- Upstream chat: ${sourceConv.title || 'Untitled chat'} (${cliLabel})`,
+        `- Shared working directory: ${sharedDir || '(unknown)'} (the directory is shared, so you can inspect upstream code/file artifacts directly)`,
+        `- Upstream transcript: ${transcript}`,
+        'Upstream summary:',
+        sourceSummary.slice(0, 4000),
+        'Handle only this link. If you need to accumulate results from multiple links, write them to a document first and summarize later; never blindly merge them in one pass.',
+      ];
+      if (mode === 'auto_exec') {
+        parts.push('Task requirement:');
+        parts.push(
+          String(link.prompt || '').trim() ||
+            'Continue the current task from the upstream result, and explain the changes and how you verified them when done.'
+        );
+      } else {
+        parts.push(
+          'Missing human instruction: inspect the upstream artifacts in the shared working directory read-only, understand them, then pause and ask the human how to use these results (for example the integration approach or next action). Do not modify files, run commands, or recursively trigger other agents.'
+        );
+      }
+      parts.push(
+        'Safety fallback: whenever something is unclear or uncertain, stop and ask the human; never improvise or recursively trigger other agents.'
+      );
+      return parts.join('\n');
+    }
 
     const parts = [
       `[${link.promptToken}] DevAtlas A2A 流控消息`,
@@ -547,7 +598,7 @@ function createFlowController(options = {}) {
       console.error('[flow] pump failed:', error.message);
       const link = findLink(item.linkId);
       if (link && activeByTarget.has(id)) {
-        failLink(link, `A2A 流控异常：${error.message}`);
+        failLink(link, pick(`A2A flow error: ${error.message}`, `A2A 流控异常：${error.message}`));
       }
     });
     return true;
@@ -563,20 +614,20 @@ function createFlowController(options = {}) {
       return;
     }
     if (!targetFound) {
-      failLink(link, '目标对话已不存在，A2A 消息未投递');
+      failLink(link, pick('The target chat no longer exists; the A2A message was not delivered', '目标对话已不存在，A2A 消息未投递'));
       return;
     }
     if (isShellConv(targetFound.conv)) {
-      failLink(link, 'Bash 终端不能参与 A2A 流控');
+      failLink(link, pick('Bash terminals cannot participate in A2A flow control', 'Bash 终端不能参与 A2A 流控'));
       return;
     }
     const sourceFound = findConv(link.sourceConvId);
     if (!sourceFound) {
-      failLink(link, '上游对话已不存在，A2A 消息被拦截');
+      failLink(link, pick('The upstream chat no longer exists; the A2A message was blocked', '上游对话已不存在，A2A 消息被拦截'));
       return;
     }
     if (isShellConv(sourceFound.conv)) {
-      failLink(link, 'Bash 终端不能参与 A2A 流控');
+      failLink(link, pick('Bash terminals cannot participate in A2A flow control', 'Bash 终端不能参与 A2A 流控'));
       return;
     }
 
@@ -606,13 +657,13 @@ function createFlowController(options = {}) {
             mode: 'ask_human_only',
             linkId: link.id,
             messageId: active.messageId,
-            reason: GUARD_REASON_ASK_HUMAN,
+            reason: isEnglish() ? GUARD_REASON_ASK_HUMAN_EN : GUARD_REASON_ASK_HUMAN,
           }
         : {
             mode: 'auto_exec',
             linkId: link.id,
             messageId: active.messageId,
-            reason: GUARD_REASON_AUTO_EXEC,
+            reason: isEnglish() ? GUARD_REASON_AUTO_EXEC_EN : GUARD_REASON_AUTO_EXEC,
           }
     );
     // 安全兜底：从占用目标的那一刻开始计时，任何崩溃 / 卡死都不会永久锁住目标。
@@ -626,17 +677,17 @@ function createFlowController(options = {}) {
         try {
           ptyRef.start(targetConvId);
         } catch (error) {
-          failLink(link, `目标终端启动失败：${error.message}`);
+          failLink(link, pick(`Failed to start the target terminal: ${error.message}`, `目标终端启动失败：${error.message}`));
           return;
         }
         const ready = await waitForReady(targetConvId, READY_TIMEOUT_MS, { afterStart: true });
         if (activeByTarget.get(targetConvId) !== active) return;
         if (TERMINAL_GONE.includes(ready) || ready === 'not-ready') {
-          failLink(link, '目标终端未能就绪，A2A 消息未投递');
+          failLink(link, pick('The target terminal did not become ready; the A2A message was not delivered', '目标终端未能就绪，A2A 消息未投递'));
           return;
         }
         if (!LIVE_PTY.includes(safeStatusOf(targetConvId))) {
-          failLink(link, '目标终端未能就绪，A2A 消息未投递');
+          failLink(link, pick('The target terminal did not become ready; the A2A message was not delivered', '目标终端未能就绪，A2A 消息未投递'));
           return;
         }
       }
@@ -681,7 +732,7 @@ function createFlowController(options = {}) {
         sent = false;
       }
       if (!sent) {
-        failLink(link, '目标终端未运行，A2A 消息未投递');
+        failLink(link, pick('The target terminal is not running; the A2A message was not delivered', '目标终端未运行，A2A 消息未投递'));
         return;
       }
 
@@ -726,7 +777,7 @@ function createFlowController(options = {}) {
       broadcastFlow();
     } catch (error) {
       console.error('[flow] delivery failed:', error.message);
-      failLink(link, `A2A 投递失败：${error.message}`);
+      failLink(link, pick(`A2A delivery failed: ${error.message}`, `A2A 投递失败：${error.message}`));
     }
   }
 
@@ -803,7 +854,7 @@ function createFlowController(options = {}) {
     broadcastFlow();
     emitFlowNotice({
       convId: targetConvId,
-      title: 'A2A 流控已熔断',
+      title: pick('A2A flow circuit breaker tripped', 'A2A 流控已熔断'),
       snippet: reason,
       detail: reason,
       event: 'a2a-blocked',
@@ -825,7 +876,7 @@ function createFlowController(options = {}) {
     broadcastState();
     emitFlowNotice({
       convId: fresh.targetConvId,
-      title: 'A2A 流控已熔断',
+      title: pick('A2A flow circuit breaker tripped', 'A2A 流控已熔断'),
       snippet: reason,
       detail: reason,
       event: 'a2a-blocked',
@@ -842,7 +893,10 @@ function createFlowController(options = {}) {
 
     const link = findLink(active.linkId);
     if (link && link.flowState !== 'completed') {
-      const reason = '目标会话超过 5 分钟未完成本轮，已释放流控锁防止永久卡死';
+      const reason = pick(
+        'The target session did not finish this round within 5 minutes; the flow lock was released to avoid a permanent stall.',
+        '目标会话超过 5 分钟未完成本轮，已释放流控锁防止永久卡死'
+      );
       storeRef.updateConvLink(link.id, {
         flowState: 'blocked',
         status: 'draft',
@@ -850,7 +904,7 @@ function createFlowController(options = {}) {
       });
       emitFlowNotice({
         convId: targetConvId,
-        title: 'A2A 流控超时熔断',
+        title: pick('A2A flow timed out', 'A2A 流控超时熔断'),
         snippet: reason,
         detail: reason,
         event: 'a2a-timeout',
@@ -866,34 +920,56 @@ function createFlowController(options = {}) {
 
   function activateLink(linkId) {
     const link = findLink(linkId);
-    if (!link) return { ok: false, status: 404, error: '连线不存在' };
+    if (!link) return { ok: false, status: 404, error: pick('Link not found', '连线不存在') };
     if ((link.kind || 'context') !== 'flow') {
-      return { ok: false, status: 400, error: '只有流控连线可以激活' };
+      return {
+        ok: false,
+        status: 400,
+        error: pick('Only flow links can be activated', '只有流控连线可以激活'),
+      };
     }
     const sourceFound = findConv(link.sourceConvId);
     const targetFound = findConv(link.targetConvId);
     if (!sourceFound || !targetFound) {
-      return { ok: false, status: 404, error: '连线两端的对话不存在' };
+      return {
+        ok: false,
+        status: 404,
+        error: pick('A chat on either end of the link does not exist', '连线两端的对话不存在'),
+      };
     }
     if (isShellConv(sourceFound.conv) || isShellConv(targetFound.conv)) {
-      return { ok: false, status: 400, error: 'Bash 终端不能参与 A2A 流控' };
+      return {
+        ok: false,
+        status: 400,
+        error: pick('Bash terminals cannot participate in A2A flow control', 'Bash 终端不能参与 A2A 流控'),
+      };
     }
     if (Number(link.flowFireCount || 0) >= FLOW_MAX_FIRES || link.flowState === 'completed') {
       return {
         ok: false,
         status: 409,
-        error: '每条连线最多只能 A2A 通信 1 次，该连线已完成',
+        error: pick(
+          'Each link can communicate over A2A only once, and this link is already complete',
+          '每条连线最多只能 A2A 通信 1 次，该连线已完成'
+        ),
       };
     }
     if (link.flowState === 'queued' || link.flowState === 'transmitting') {
-      return { ok: false, status: 409, error: '该流控连线正在队列或传输中' };
+      return {
+        ok: false,
+        status: 409,
+        error: pick('This flow link is queued or transmitting', '该流控连线正在队列或传输中'),
+      };
     }
     const cycle = wouldCreateCycle(link.sourceConvId, link.targetConvId, link.id);
     if (cycle.cycle) {
       return {
         ok: false,
         status: 409,
-        error: '检测到流控环路（A → … → A），已拦截以防死循环与无限递归',
+        error: pick(
+          'A flow cycle was detected (A → … → A) and blocked to prevent infinite loops and recursion',
+          '检测到流控环路（A → … → A），已拦截以防死循环与无限递归'
+        ),
       };
     }
 
@@ -930,12 +1006,23 @@ function createFlowController(options = {}) {
 
   function deactivateLink(linkId) {
     const link = findLink(linkId);
-    if (!link) return { ok: false, status: 404, error: '连线不存在' };
+    if (!link) return { ok: false, status: 404, error: pick('Link not found', '连线不存在') };
     if ((link.kind || 'context') !== 'flow') {
-      return { ok: false, status: 400, error: '只有流控连线可以停用' };
+      return {
+        ok: false,
+        status: 400,
+        error: pick('Only flow links can be deactivated', '只有流控连线可以停用'),
+      };
     }
     if (link.flowState !== 'armed') {
-      return { ok: false, status: 409, error: '只有已激活（armed）状态的流控连线可以停用' };
+      return {
+        ok: false,
+        status: 409,
+        error: pick(
+          'Only armed flow links can be deactivated',
+          '只有已激活（armed）状态的流控连线可以停用'
+        ),
+      };
     }
     const updated = storeRef.updateConvLink(link.id, {
       flowState: 'idle',
@@ -1026,8 +1113,11 @@ function createFlowController(options = {}) {
       if (askedHuman) {
         emitFlowNotice({
           convId: id,
-          title: 'A2A 上游等待人类确认',
-          snippet: snippet || assistantResult.slice(0, 120) || '目标会话正在向人类提问',
+          title: pick('A2A upstream is waiting for human confirmation', 'A2A 上游等待人类确认'),
+          snippet:
+            snippet ||
+            assistantResult.slice(0, 120) ||
+            pick('The target chat is asking the human a question', '目标会话正在向人类提问'),
           detail: assistantResult.slice(0, 4000),
           event: 'a2a-ask-human',
         });
@@ -1070,11 +1160,23 @@ function createFlowController(options = {}) {
       for (const link of outgoing) {
         if (Number(link.flowFireCount || 0) >= FLOW_MAX_FIRES) continue;
         if (visited.includes(link.targetConvId)) {
-          markBlocked(link, '运行时检测到循环链路，已由 Hook 熔断阻止死循环');
+          markBlocked(
+            link,
+            pick(
+              'A runtime loop was detected; the Hook circuit breaker stopped it to prevent an infinite loop',
+              '运行时检测到循环链路，已由 Hook 熔断阻止死循环'
+            )
+          );
           continue;
         }
         if (hops > MAX_A2A_HOPS) {
-          markBlocked(link, 'A2A 链路深度超过上限，已熔断防止无限递归');
+          markBlocked(
+            link,
+            pick(
+              'The A2A chain depth exceeded the limit and was blocked to prevent infinite recursion',
+              'A2A 链路深度超过上限，已熔断防止无限递归'
+            )
+          );
           continue;
         }
         enqueueFlowLink(link, completedTurns.get(id) || null, {
@@ -1090,7 +1192,7 @@ function createFlowController(options = {}) {
 
   function resumeTarget(targetConvId) {
     const id = asId(targetConvId);
-    if (!id) return { ok: false, status: 400, error: '缺少目标对话' };
+    if (!id) return { ok: false, status: 400, error: pick('Missing target chat', '缺少目标对话') };
     pausedTargets.delete(id);
     guards.delete(id);
     broadcastFlow();
@@ -1114,7 +1216,10 @@ function createFlowController(options = {}) {
             status: 'draft',
             flowMeta: {
               ...metaShape(link.flowMeta),
-              blockReason: '目标会话已重置或删除，A2A 传输已中断',
+              blockReason: pick(
+                'The target chat was reset or deleted; the A2A transfer was interrupted',
+                '目标会话已重置或删除，A2A 传输已中断'
+              ),
             },
           });
           saveStore();

@@ -3,6 +3,7 @@ import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
 import { api } from './api.js';
+import { getLang, useI18n } from './i18n.js';
 import TerminalImageBubble from './TerminalImageBubble.jsx';
 
 const IS_MAC =
@@ -111,6 +112,7 @@ const TerminalView = React.forwardRef(function TerminalView(
   { convId, cliType = 'claude', live = true, disabled = false, compact = false, onNotify },
   ref,
 ) {
+  const { t, isEn } = useI18n();
   const hostRef = useRef(null);
   const termRef = useRef(null);
   const trackRef = useRef(null);
@@ -138,11 +140,15 @@ const TerminalView = React.forwardRef(function TerminalView(
   const canInsertImagesRef = useRef(canInsertImages);
   const disabledRef = useRef(disabled);
   const onNotifyRef = useRef(onNotify);
+  // Keep translations available inside long-lived effects without rebuilding
+  // the xterm instance / PTY socket whenever the language changes.
+  const tRef = useRef(t);
   convIdRef.current = convId;
   allowImagesRef.current = allowImages;
   canInsertImagesRef.current = canInsertImages;
   disabledRef.current = disabled;
   onNotifyRef.current = onNotify;
+  tRef.current = t;
 
   const clearStatus = useCallback(() => {
     window.clearTimeout(statusTimerRef.current);
@@ -161,7 +167,9 @@ const TerminalView = React.forwardRef(function TerminalView(
 
   const notifyCannotInsert = useCallback(() => {
     onNotifyRef.current?.(
-      disabledRef.current ? '当前终端锁定中，暂不能插入图片' : '请先启动终端后再传入图片',
+      disabledRef.current
+        ? tRef.current('imageBubble.terminalLocked')
+        : tRef.current('imageBubble.startTerminalFirst'),
       'error',
     );
   }, []);
@@ -274,10 +282,14 @@ const TerminalView = React.forwardRef(function TerminalView(
             });
           });
           if (chunks.length > 0) await injectPasteChunks(chunks);
-          flashStatus(uploaded.length === 1 ? '已插入 1 张图片' : `已插入 ${uploaded.length} 张图片`);
+          flashStatus(
+            uploaded.length === 1
+              ? tRef.current('imageBubble.insertedOne')
+              : tRef.current('imageBubble.insertedMany', { count: uploaded.length }),
+          );
         }
       } catch (error) {
-        onNotifyRef.current?.(error?.message || '图片上传失败', 'error');
+        onNotifyRef.current?.(error?.message || tRef.current('imageBubble.uploadFailed'), 'error');
       } finally {
         uploadingRef.current = false;
         setUploading(false);
@@ -500,7 +512,9 @@ const TerminalView = React.forwardRef(function TerminalView(
       term.paste(text);
     };
     host.addEventListener('paste', onPaste, true);
-    term.write('\x1b[38;5;244m正在连接终端…\x1b[0m');
+    term.write(
+      `\x1b[38;5;244m${getLang() === 'en' ? 'Connecting to terminal…' : '正在连接终端…'}\x1b[0m`,
+    );
 
     let socket = null;
     let disposed = false;
@@ -567,7 +581,11 @@ const TerminalView = React.forwardRef(function TerminalView(
           return;
         }
         if (message.type === 'terminal-error') {
-          term.write(`\r\n\x1b[31m${message.error || '终端连接失败'}\x1b[0m\r\n`);
+          term.write(
+            `\r\n\x1b[31m${
+              message.error || (getLang() === 'en' ? 'Terminal connection failed' : '终端连接失败')
+            }\x1b[0m\r\n`,
+          );
         }
       };
 
@@ -575,7 +593,13 @@ const TerminalView = React.forwardRef(function TerminalView(
         if (disposed) return;
         setConnection('closed');
         if (!hasSnapshot) {
-          term.write('\r\n\x1b[38;5;244m终端连接已断开，正在重连…\x1b[0m\r\n');
+          term.write(
+            `\r\n\x1b[38;5;244m${
+              getLang() === 'en'
+                ? 'Terminal disconnected — reconnecting…'
+                : '终端连接已断开，正在重连…'
+            }\x1b[0m\r\n`,
+          );
         }
         window.clearTimeout(reconnectTimer);
         reconnectTimer = window.setTimeout(connect, 1600);
@@ -681,7 +705,7 @@ const TerminalView = React.forwardRef(function TerminalView(
       }
       const chunks = Array.isArray(image?.pasteChunks) ? image.pasteChunks : [];
       if (!chunks.length) {
-        onNotifyRef.current?.('这张图片缺少可插入的路径信息', 'error');
+        onNotifyRef.current?.(tRef.current('imageBubble.missingPath'), 'error');
         return;
       }
       injectPasteChunks(chunks);
@@ -698,7 +722,7 @@ const TerminalView = React.forwardRef(function TerminalView(
       await api.deleteImage(convIdNow, id);
       setImages((previous) => previous.filter((item) => item.id !== id));
     } catch (error) {
-      onNotifyRef.current?.(error?.message || '删除图片失败', 'error');
+      onNotifyRef.current?.(error?.message || tRef.current('imageBubble.deleteFailed'), 'error');
     }
   }, []);
 
@@ -710,7 +734,7 @@ const TerminalView = React.forwardRef(function TerminalView(
       setImages([]);
       clearStatus();
     } catch (error) {
-      onNotifyRef.current?.(error?.message || '清空图片失败', 'error');
+      onNotifyRef.current?.(error?.message || tRef.current('imageBubble.clearFailed'), 'error');
     }
   }, [clearStatus]);
 
@@ -753,7 +777,7 @@ const TerminalView = React.forwardRef(function TerminalView(
     const imageFiles = dropped.filter(isImageFile);
     if (imageFiles.length === 0) {
       if (dropped.length > 0) {
-        onNotifyRef.current?.('仅支持拖入图片文件（PNG / JPG / GIF / WebP / BMP）', 'info');
+        onNotifyRef.current?.(tRef.current('imageBubble.dragOnlyImages'), 'info');
       }
       return;
     }
@@ -778,7 +802,7 @@ const TerminalView = React.forwardRef(function TerminalView(
           ref={trackRef}
           className="terminal-scroll"
           onPointerDown={onTrackPointerDown}
-          title="拖动滚动查看历史输出"
+          title={isEn ? 'Drag to scroll through history' : '拖动滚动查看历史输出'}
         >
           <div
             className="terminal-scroll-thumb"
@@ -828,16 +852,22 @@ const TerminalView = React.forwardRef(function TerminalView(
               </svg>
             </span>
             <strong className="terminal-drop-title">
-              {canInsertImages ? '松开插入图片到终端' : '请先启动终端后再传入图片'}
+              {canInsertImages
+                ? t('imageBubble.dropToInsert')
+                : t('imageBubble.startTerminalFirst')}
             </strong>
             <span className="terminal-drop-sub">
-              支持 PNG / JPG / GIF / WebP · 粘贴路径且不自动发送
+              {isEn
+                ? 'PNG / JPG / GIF / WebP · pastes the path, never sends it'
+                : '支持 PNG / JPG / GIF / WebP · 粘贴路径且不自动发送'}
             </span>
           </div>
         </div>
       )}
       {connection === 'closed' && (
-        <div className="terminal-reconnect">连接中断，正在重连服务器…</div>
+        <div className="terminal-reconnect">
+          {isEn ? 'Connection lost — reconnecting to the server…' : '连接中断，正在重连服务器…'}
+        </div>
       )}
       {allowImages && (
         <TerminalImageBubble

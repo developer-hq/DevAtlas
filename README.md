@@ -9,6 +9,8 @@
   <a href="README.zh-CN.md">简体中文</a>
   &nbsp;·&nbsp;
   <a href="#video-demos">📺 Video Demos (P1 & P2)</a>
+  &nbsp;·&nbsp;
+  <a href="#license">MIT License</a>
 </p>
 
 <p>
@@ -17,7 +19,7 @@
 
 </div>
 
-![DevAtlas infinite-canvas flow control surface](docs/images/01-overview-canvas.png)
+![DevAtlas infinite-canvas flow control surface](docs/images/en/01-overview-canvas.png)
 
 ---
 
@@ -28,7 +30,7 @@ Two short narrated walkthroughs — start with **P1** for the five-problem overv
 
 | **P1 · Core Value Overview** | **P2 · Real-World Case Study** |
 | --- | --- |
-| [![Watch P1: DevAtlas core value overview](docs/images/07-chat-a2a-flow-control.png)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=1) | [![Watch P2: markedjs/marked parallel CLI case study](docs/images/06-quad-native-cli.png)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2) |
+| [![Watch P1: DevAtlas core value overview](docs/images/en/07-chat-a2a-flow-control.png)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=1) | [![Watch P2: markedjs/marked parallel CLI case study](docs/images/en/06-quad-native-cli.png)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2) |
 | ⏱ **2:45** · *DevAtlas：解决高并发 AI 编程的五大核心难题*<br><br>The five core engineering problems solved end to end: the infinite-canvas native-CLI engine, the dashed structured context bus, main-canvas colored 90° circuit A2A flow control with Hook guardrails, the bottom-up Gantt Roadmap drawer, and unified completion notifications + TODO capture. | ⏱ **1:49** · *DevAtlas 实战价值验证：单人四路原生 CLI 修补开源项目 marked*<br><br>A real `markedjs/marked` 3-track parallel patching run (the `1 → 3 → 1` DAG): four live native Claude Code terminals, notification + Gantt Roadmap review, and an all-green release gate that cut verification from **40 min → 12 min**. |
 | **[▶ Watch on Bilibili (P1)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=1)** | **[▶ Watch on Bilibili (P2)](https://www.bilibili.com/video/BV17mCwzcEsB/?p=2)** |
 
@@ -73,7 +75,7 @@ New here? Find the exact operation in one click — every answer includes the co
 | **Wire Chat-to-Chat A2A flow control and activate it** | [A2A flow control](#a2a-flow) |
 | **Read the Gantt Roadmap, inspect a run, or resize the drawer** | [Execution History / Roadmap](#roadmap) |
 | **Review completion notifications and capture a TODO** | [Unified inbox & TODO capture](#inbox) |
-| **Scaffold a task group with `✦ AI 生成` or complete a task card** | [AI Generate & AI Complete](#ai-workdocs) |
+| **Scaffold a task group with `✦ AI Generate` or complete a task card** | [AI Generate & AI Complete](#ai-workdocs) |
 | **Look up every keyboard shortcut** | [Keyboard Shortcuts](#shortcuts) |
 | **Install and launch DevAtlas** | [Quick Start](#quick-start) |
 
@@ -93,13 +95,13 @@ New here? Find the exact operation in one click — every answer includes the co
 
 ### Create a task group & choose a CLI
 
-1. **Right-click any empty canvas space → `新增任务组`** (or click **`+ 任务组`** in the top bar).
+1. **Right-click any empty canvas space → `New Task Group`** (or click **`+ Group`** in the top bar).
 2. Click the card header to open the **right-side Task Group Inspector**. Set the group title, English subtitle, working directory, and color.
 3. Drag the **task-card progress slider** (for example `86%`) and fill the six fields: *Why / Discussed / Steps / Progress / Blocker / Next*.
-4. Use **`▤ 工作文档`** to open the shared group document, or **`✦ AI 补全`** to synthesize the card from the current project state.
-5. At the bottom of the card, choose the CLI for the next conversation — **`Claude Code` / `Antigravity` / `Codex` / `Bash`** — then click **`+ 对话`**.
+4. Use **`▤ Workdoc`** to open the shared group document, or **`✦ AI Complete`** to synthesize the card from the current project state.
+5. At the bottom of the card, choose the CLI for the next conversation — **`Claude Code` / `Antigravity` / `Codex` / `Bash`** — then click **`+ Chat`**.
 
-![Selecting a task card: filled fields, 86% progress slider, workdoc and AI-complete buttons in the Inspector, plus the CLI selector on the card](docs/images/09-task-card-inspector.png)
+![Selecting a task card: filled fields, 86% progress slider, workdoc and AI-complete buttons in the Inspector, plus the CLI selector on the card](docs/images/en/09-task-card-inspector.png)
 
 <a id="terminals"></a>
 ### Preview, open, run, and recall native terminals
@@ -110,13 +112,13 @@ New here? Find the exact operation in one click — every answer includes the co
 4. **Close the dock with `✕`** — the PTY keeps running. A bottom-center tray pill appears: *“N terminals running in the background · click to expand”*.
 5. Reopen the dock from the tray at any time, or press `Ctrl/Cmd + \``.
 
-![Single-click a chat row to peek at its first prompt while the CLI badge and + Chat button stay visible](docs/images/10-chat-interactions-bubble-menu.png)
+![Single-click a chat row to peek at its first prompt while the CLI badge and + Chat button stay visible](docs/images/en/10-chat-interactions-bubble-menu.png)
 
-![Floating native terminal over the canvas with the Inspector open](docs/images/04-floating-terminal.png)
+![Floating native terminal over the canvas with the Inspector open](docs/images/en/04-floating-terminal.png)
 
-![Four task cards running four native CLI conversations concurrently](docs/images/06-quad-native-cli.png)
+![Four task cards running four native CLI conversations concurrently](docs/images/en/06-quad-native-cli.png)
 
-![A minimized background terminal represented by the bottom tray pill, with converging context edges above](docs/images/05-release-gate-tray.png)
+![A minimized background terminal represented by the bottom tray pill, with converging context edges above](docs/images/en/05-release-gate-tray.png)
 
 **The value.** Your working memory becomes a map you can see — while the terminals remain real native terminals, not a degraded reimplementation.
 
@@ -137,19 +139,19 @@ New here? Find the exact operation in one click — every answer includes the co
 
 ### Wire a dashed context link and verify the exact payload
 
-1. **Drag from a Task Card edge handle (`A`) onto another card (`B`).** A dashed link labelled **`上下文`** appears.
+1. **Drag from a Task Card edge handle (`A`) onto another card (`B`).** A dashed link labelled **`Context`** appears.
 2. Point **B's** new conversation at the link; every CLI launch inside B receives A's task card + Workdoc excerpts.
 3. Click the **`⌘`** button beside a conversation to inspect the **exact injected system prompt** before launching — no guessing.
 4. Only direct upstream is injected, and the size caps prevent prompt bloat.
 
-![Transparent preview of the structured context injected by an upstream dashed link](docs/images/02-context-preview.png)
+![Transparent preview of the structured context injected by an upstream dashed link](docs/images/en/02-context-preview.png)
 
 <a id="workdocs"></a>
 ### Share a Workdoc across every chat in a group
 
-1. In the Inspector, click **`▤ 工作文档`**; for the project-wide document, click **`▤ 全局文档`** in the top bar.
-2. Edit structured Markdown with standard sections: **已完成修改 / 必须记住的规则 / TODO / 已知问题**.
-3. Click **保存**. Writes acquire a file lock, so parallel agents cannot overwrite each other.
+1. In the Inspector, click **`▤ Workdoc`**; for the project-wide document, click **`▤ Global Workdoc`** in the top bar.
+2. Edit structured Markdown with standard sections: **Completed Changes / Mandatory Rules / TODO / Known Issues**.
+3. Click **Save**. Writes acquire a file lock, so parallel agents cannot overwrite each other.
 4. Inside any terminal, append safely through the CLI:
    ```bash
    node bin/workdoc.js append "what changed and how it was verified"
@@ -158,18 +160,18 @@ New here? Find the exact operation in one click — every answer includes the co
    node bin/workdoc.js global append "cross-group architectural decision"
    ```
 
-![The Workdoc editor with structured Markdown and the bin/workdoc.js usage hint](docs/images/11-workdoc-editor.png)
+![The Workdoc editor with structured Markdown and the bin/workdoc.js usage hint](docs/images/en/11-workdoc-editor.png)
 
 <a id="multi-conv"></a>
 ### Open the Multi-Conv Workspace for a complex task
 
 1. **Double-click a conversation** to open its floating terminal dock.
-2. Click **`◈ 多对话画布`** in the dock header — the dock switches from a single terminal to a multi-conversation canvas.
-3. The top HUD shows live **flow-control stats** (`流控激活 / 队列 / A2A 完成 / 已同步`). Each card exposes **`提取上下文`**, **`↳ 派生`**, and start/stop controls.
+2. Click **`Multi-Conv Canvas`** in the dock header — the dock switches from a single terminal to a multi-conversation canvas.
+3. The top HUD shows live **flow-control stats** (`Armed / Queued / A2A done / Synced`). Each card exposes **`Extract Context`**, **`↳ Derive`**, and start/stop controls.
 4. **Right-click the canvas** to create a chat, derive a child chat, or introduce an existing chat; **drag between card ports** to wire context or flow-control edges.
 5. Use the frame/controls at the bottom-left to fit or zoom the whole workspace.
 
-![Multi-conversation workspace with three Chat cards, a bold dashed context link and an activated 90° A2A flow pipe](docs/images/13-multi-conv-workspace.png)
+![Multi-conversation workspace with three Chat cards, a bold dashed context link and an activated 90° A2A flow pipe](docs/images/en/13-multi-conv-workspace.png)
 
 **The value.** Zero copy-pasting, zero context pollution. Each new chat receives the exact upstream briefing it needs — and nothing else.
 
@@ -194,19 +196,19 @@ New here? Find the exact operation in one click — every answer includes the co
 
 1. **Drag from a Chat row's circular pin** onto any target Chat row — same card or across cards.
 2. A colored **90° solid circuit trace with a directional arrowhead** appears; the pin stays lit to show it is wired.
-3. Idle wires show a compact capsule with **`▶ 激活`**, **`✎`**, and **`×`**.
+3. Idle wires show a compact capsule with **`▶ Arm`**, **`✎`**, and **`×`**.
 4. Drag from the left pin or right pin depending on routing; the orthogonal autorouter keeps the trace clean.
 
-![Main canvas with colored solid 90° A2A circuit wires and dashed task-card context links](docs/images/07-chat-a2a-flow-control.png)
+![Main canvas with colored solid 90° A2A circuit wires and dashed task-card context links](docs/images/en/07-chat-a2a-flow-control.png)
 
 ### Configure auto-exec vs. the Hook read-only fallback
 
 1. Click **`✎`** on an idle wire to open the **A2A Flow Link Editor**.
 2. **Write a downstream instruction** to create an `auto_exec` wire: the downstream agent executes the instruction when the upstream completes.
 3. **Leave it blank** to create an `ask_human_only` wire: the Hook blocks writes and the downstream agent must ask the human before changing anything.
-4. Click **`保存流控指令`**, then **`▶ 激活`** to arm it. Traveling photons show the active conduit; after the single delivery the wire locks at **`✓ A2A 1/1`**.
+4. Click **`Save Flow Instruction`**, then **`▶ Arm`** to arm it. Traveling photons show the active conduit; after the single delivery the wire locks at **`✓ A2A 1/1`**.
 
-![A2A Flow Link Editor showing upstream → downstream, the instruction textarea, and the Hook fallback explanation](docs/images/12-a2a-flow-editor.png)
+![A2A Flow Link Editor showing upstream → downstream, the instruction textarea, and the Hook fallback explanation](docs/images/en/12-a2a-flow-editor.png)
 
 **The value.** Automated handoff speed with hardware-like determinism. Humans make decisions instead of copy-pasting, babysitting, or chasing runaway loops.
 
@@ -219,20 +221,20 @@ New here? Find the exact operation in one click — every answer includes the co
 
 **The mechanism — a bottom-up expandable Gantt execution history / Roadmap Drawer.**
 
-- **Opens from the bottom upward**, defaulting to **1/3 viewport height** when you enter a workspace. Drag the top splitter up to **fullscreen**, or collapse it completely and reopen anytime from the bottom-left **`执行历史 Roadmap`** button.
+- **Opens from the bottom upward**, defaulting to **1/3 viewport height** when you enter a workspace. Drag the top splitter up to **fullscreen**, or collapse it completely and reopen anytime from the bottom-left **`Execution History · Roadmap`** button.
 - **Color-tagged swimlanes per Task Card**, with one track per Chat. Every agent run is a **duration-scaled execution rectangle**; multiple runs from the same Chat sit on one timeline.
 - **2D wheel scroll and zoom**, plus a consistent interaction model: **hover** for a preview, **single-click** to inspect the exact operation details and summary, **double-click** to jump straight into that Chat terminal.
 
 **How to use it**
 
 1. Enter a workspace: the drawer opens automatically at **1/3 height**.
-2. Use the **mouse wheel** to scroll and zoom the timeline; click **`适应全览`** to fit the whole time range.
+2. Use the **mouse wheel** to scroll and zoom the timeline; click **`Fit All`** to fit the whole time range.
 3. **Hover** any duration block for a quick preview.
 4. **Single-click** a block to open the right-side **Operation Detail Inspector** (operation/prompt + result summary).
 5. **Double-click** the block to jump straight into that Chat terminal.
-6. Drag the top splitter up for **fullscreen**, or click **`▾ 隐藏`** to collapse. Reopen from the bottom-left **`执行历史 Roadmap`** button at any time.
+6. Drag the top splitter up for **fullscreen**, or click **`▾ Hide`** to collapse. Reopen from the bottom-left **`Execution History · Roadmap`** button at any time.
 
-![Bottom-up Roadmap Drawer with Gantt swimlanes and the operation detail inspector](docs/images/08-roadmap-gantt-drawer.png)
+![Bottom-up Roadmap Drawer with Gantt swimlanes and the operation detail inspector](docs/images/en/08-roadmap-gantt-drawer.png)
 
 **The value.** It solves the call-stack problem of engineering: dive into implementation details, then return to the global timeline and full roadmap at any instant without losing track of where you came from.
 
@@ -257,9 +259,9 @@ New here? Find the exact operation in one click — every answer includes the co
 4. Check items off, drag them across groups, and watch the per-group and overall progress bars update.
 5. Turn on the bottom background tray: a running terminal stays alive even when its floating dock is closed.
 
-![Left rail with three unread completion notifications, a grouped TODO checklist with an active inline input, and the bottom background-terminal tray](docs/images/15-notifications-todo-rail.png)
+![Left rail with three unread completion notifications, a grouped TODO checklist with an active inline input, and the bottom background-terminal tray](docs/images/en/15-notifications-todo-rail.png)
 
-![Three-part completion notification preview modal](docs/images/03-notification-modal.png)
+![Three-part completion notification preview modal](docs/images/en/03-notification-modal.png)
 
 **The value.** The workflow flips from "human polling 20 terminals" to "agents reporting to one calm command desk" — preserving unbroken deep flow and catching ideas before they disappear.
 
@@ -268,8 +270,9 @@ New here? Find the exact operation in one click — every answer includes the co
 <a id="ai-workdocs"></a>
 ## Power Features · AI Generate, AI Complete & Workdocs
 
-- **`✦ AI 生成` — scaffold a whole task group from one sentence.** Click the top-bar button, describe the work in plain language, and DevAtlas creates a ready-to-run task group + task card. No conversation is started automatically; you add chats when ready.
-- **`✦ AI 补全` — fill a task card from project state.** Inside the Inspector, synthesize *why / steps / blocker / next* from the project's global context and the card's current content. Everything remains editable afterwards.
+- **`✦ AI Generate` — scaffold a whole task group from one sentence.** Click the top-bar button, describe the work in plain language, and DevAtlas creates a ready-to-run task group + task card. No conversation is started automatically; you add chats when ready.
+- **`✦ AI Complete` — fill a task card from project state.** Inside the Inspector, synthesize *why / steps / blocker / next* from the project's global context and the card's current content. Everything remains editable afterwards.
+- **Instant `中 / EN` language toggle.** A single click on the top-bar switch flips the entire interface between English and 简体中文; you can also choose **`Settings → Interface Language`**, or force a language with `?lang=en` / `DEVATLAS_LANG=en` for demos and screenshots.
 - **Auto-naming & stop summarization.** The first prompt creates a temporary title; after turn 1 it is refined into a concise title. Stopping an active session asynchronously reads its transcript and summarizes progress back into the task card.
 - **Concurrency-safe Workdoc CLI.** Terminals receive `DEVATLAS_SERVER` and `DEVATLAS_NODE_ID` automatically so agents can append through server-side file locking:
   ```bash
@@ -282,12 +285,12 @@ New here? Find the exact operation in one click — every answer includes the co
 
 ### Generate a task group from one sentence
 
-1. Click **`✦ AI 生成`** in the top bar.
-2. Describe the work in one sentence, e.g. *“给支付回调模块补齐幂等校验、超时重试和 Webhook 验签回归测试”*.
-3. Click **开始生成**. DevAtlas calls a headless one-shot CLI (no idle terminal consumed) and creates the task group + task card.
-4. Review the generated card in the Inspector, then add conversations manually with **`+ 对话`**.
+1. Click **`✦ AI Generate`** in the top bar.
+2. Describe the work in one sentence, e.g. *“Add idempotency checks, timeout retries, and webhook signature-verification regression tests to the payment callback module”*.
+3. Click **Generate**. DevAtlas calls a headless one-shot CLI (no idle terminal consumed) and creates the task group + task card.
+4. Review the generated card in the Inspector, then add conversations manually with **`+ Chat`**.
 
-![The AI Generate modal with a one-sentence engineering prompt and example chips](docs/images/14-ai-generate-modal.png)
+![The AI Generate modal with a one-sentence engineering prompt and example chips](docs/images/en/14-ai-generate-modal.png)
 
 ---
 
@@ -400,3 +403,10 @@ Every conversation independently selects **Claude Code (`CC`)**, **Antigravity C
   ```bash
   node server/index.js --check
   ```
+
+---
+
+<a id="license"></a>
+## License
+
+Released under the [MIT License](LICENSE). © 2026 developer-hq

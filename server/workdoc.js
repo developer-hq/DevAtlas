@@ -3,7 +3,13 @@ const path = require('path');
 const store = require('./store');
 
 const WORKDOC_DIR = path.join(store.DATA_DIR, 'workdocs');
-const GLOBAL_FILE = path.join(WORKDOC_DIR, '全局-工作文档.md');
+// Global workdoc filename follows the active UI language so English boards
+// never surface a Chinese path in the context preview or terminal prompts.
+const GLOBAL_FILE_ZH = path.join(WORKDOC_DIR, '全局-工作文档.md');
+const GLOBAL_FILE_EN = path.join(WORKDOC_DIR, 'Global-Workdoc.md');
+function globalFile() {
+  return isEnglish() ? GLOBAL_FILE_EN : GLOBAL_FILE_ZH;
+}
 const LOCK_SUFFIX = '.lock';
 const LOCK_STALE_MS = 45 * 1000;
 const LOCK_WAIT_MS = 15 * 1000;
@@ -20,6 +26,59 @@ const SECTIONS = {
   log: '变更记录',
 };
 
+const SECTIONS_EN = {
+  goal: 'Goals & Scope',
+  done: 'Completed Changes',
+  rules: 'Mandatory Rules',
+  todo: 'TODO',
+  issues: 'Known Issues',
+  files: 'Related Files',
+  log: 'Change Log',
+};
+
+const GLOBAL_SECTIONS = {
+  overview: '项目概况',
+  index: '任务组索引',
+  done: '全局已完成修改',
+  rules: '全局规则 / 决策',
+  todo: '全局 TODO',
+  issues: '已知风险 / 阻塞',
+  files: '相关文件',
+  log: '变更记录',
+};
+
+const GLOBAL_SECTIONS_EN = {
+  overview: 'Project Overview',
+  index: 'Task Group Index',
+  done: 'Global Completed Changes',
+  rules: 'Global Rules / Decisions',
+  todo: 'Global TODO',
+  issues: 'Known Risks / Blockers',
+  files: 'Related Files',
+  log: 'Change Log',
+};
+
+function isEnglish() {
+  try {
+    return store.getLanguage(store.get()) === 'en';
+  } catch {
+    return false;
+  }
+}
+
+function sections() {
+  return isEnglish() ? SECTIONS_EN : SECTIONS;
+}
+
+function globalSections() {
+  return isEnglish() ? GLOBAL_SECTIONS_EN : GLOBAL_SECTIONS;
+}
+
+/** Pick an English or Chinese error message based on the active language. */
+function msg(en, zh) {
+  return isEnglish() ? en : zh;
+}
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -35,6 +94,9 @@ function safeTitle(value) {
 function relativeFor(title, nodeId) {
   const base = safeTitle(title) || String(nodeId).slice(0, 8);
   // 跨平台统一使用 `/`，与 store.normalize 的归一化保持一致。
+  if (isEnglish()) {
+    return path.join('workdocs', `TaskCard-${base}-workdoc.md`).replace(/\\/g, '/');
+  }
   return path.join('workdocs', `任务卡-${base}-工作文档.md`).replace(/\\/g, '/');
 }
 
@@ -69,6 +131,51 @@ function ensureRegistered(node) {
 function template(node) {
   const card = node.taskCard || {};
   const now = new Date().toISOString();
+  const en = isEnglish();
+  if (en) {
+    const steps = card.steps
+      ? String(card.steps)
+          .split(/\r?\n/)
+          .filter(Boolean)
+          .map((line) => `- [ ] ${line.replace(/^\d+[.)、]\s*/, '')}`)
+          .join('\n')
+      : '- [ ] _TBD._';
+    return `# Task Card: ${node.title} · Workdoc
+
+> Task group ID: ${node.id}
+> Purpose: shared working memory for all Claude Code sessions in this task group.
+> Write rule: writes must go through the workdoc command (auto-locked); never overwrite this file with Edit/Write.
+> Last updated: ${now}
+
+## 1. Goals & Scope
+
+${card.why || '_TBD: why this task group exists and what its boundaries are._'}
+
+## 2. Completed Changes
+
+_None yet. Append with the workdoc command when done._
+
+## 3. Mandatory Rules
+
+${card.discussed ? `- ${card.discussed}` : '- _TBD: conventions, technical decisions, and pitfalls that must be remembered across sessions._'}
+
+## 4. TODO
+
+${steps}
+
+## 5. Known Issues
+
+${card.blocker ? `- ${card.blocker}` : '_None._'}
+
+## 6. Related Files
+
+_TBD._
+
+## 7. Change Log
+
+- ${now} [init] Initial workdoc created by DevAtlas.
+`;
+  }
   return `# 任务卡：${node.title} · 工作文档
 
 > 任务组 ID：${node.id}
@@ -106,12 +213,56 @@ _待补充。_
 `;
 }
 
+function globalIndexLine(node, en = isEnglish()) {
+  if (en) {
+    return `- ${node.title}${node.subtitle ? ` (${node.subtitle})` : ''} · ${node.taskCard?.percent || 0}% · Workdoc: ${node.workdoc || 'pending'} · ID ${String(node.id).slice(0, 8)}`;
+  }
+  return `- ${node.title}${node.subtitle ? ` (${node.subtitle})` : ''} · 进度 ${node.taskCard?.percent || 0}% · 工作文档：${node.workdoc || '待创建'} · ID ${String(node.id).slice(0, 8)}`;
+}
+
 function globalTemplate() {
   const state = store.get();
   const now = new Date().toISOString();
-  const index = (state.nodes || [])
-    .map((node) => `- ${node.title}${node.subtitle ? ` (${node.subtitle})` : ''} · 进度 ${node.taskCard?.percent || 0}% · 工作文档：${node.workdoc || '待创建'} · ID ${String(node.id).slice(0, 8)}`)
-    .join('\n');
+  const en = isEnglish();
+  const index = (state.nodes || []).map((node) => globalIndexLine(node, en)).join('\n');
+  if (en) {
+    return `# Global Workdoc · ${state.project.name}
+
+> Project root: ${state.project.root}
+> Purpose: project-level working memory shared by all task groups and all Claude Code sessions.
+> Write rule: writes must go through the workdoc command (auto-locked); never overwrite this file with Edit/Write.
+> Last updated: ${now}
+
+## 1. Project Overview
+
+${state.project.name}. ${state.nodes.length} task group(s) currently. Record only cross-group project-level information here; per-group details go in each "TaskCard-xx-workdoc.md".
+
+## 2. Task Group Index
+
+${index || '_No task groups yet._'}
+
+## 3. Global Completed Changes
+
+_None yet. Append cross-group changes with the workdoc command when done._
+
+## 4. Global Rules / Decisions
+
+- All task groups share this file; writes must go through the workdoc command and never edit it directly.
+- Per-group details go in each "TaskCard-xx-workdoc.md".
+
+## 5. Global TODO
+
+- [ ] _TBD._
+
+## 6. Known Risks / Blockers
+
+_None._
+
+## 7. Change Log
+
+- ${now} [init] Global workdoc created by DevAtlas.
+`;
+  }
   return `# 全局工作文档 · ${state.project.name}
 
 > 项目根目录：${state.project.root}
@@ -188,7 +339,12 @@ async function acquire(file) {
         continue;
       }
       if (Date.now() - started > LOCK_WAIT_MS) {
-        throw new Error('工作文档被其他会话锁定，等待超时（15s），请稍后重试');
+        throw new Error(
+          msg(
+            'The workdoc is locked by another session; timed out after 15s. Please retry shortly.',
+            '工作文档被其他会话锁定，等待超时（15s），请稍后重试'
+          )
+        );
       }
       await sleep(120);
     }
@@ -213,10 +369,11 @@ async function withLock(file, fn) {
 
 function ensureGlobalSync() {
   fs.mkdirSync(WORKDOC_DIR, { recursive: true });
-  if (!fs.existsSync(GLOBAL_FILE)) {
-    fs.writeFileSync(GLOBAL_FILE, globalTemplate(), 'utf8');
+  const file = globalFile();
+  if (!fs.existsSync(file)) {
+    fs.writeFileSync(file, globalTemplate(), 'utf8');
   }
-  return GLOBAL_FILE;
+  return file;
 }
 
 function readGlobal() {
@@ -224,21 +381,22 @@ function readGlobal() {
   return { path: file, content: readFileIfExists(file) || '', updatedAt: fs.statSync(file).mtime.toISOString() };
 }
 
-function globalIndexLine(node) {
-  return `- ${node.title}${node.subtitle ? ` (${node.subtitle})` : ''} · 进度 ${node.taskCard?.percent || 0}% · 工作文档：${node.workdoc || '待创建'} · ID ${String(node.id).slice(0, 8)}`;
-}
-
 async function appendGlobalIndex(node) {
   const file = ensureGlobalSync();
+  const en = isEnglish();
+  const G = globalSections();
   return withLock(file, async () => {
     const current = readFileIfExists(file) || globalTemplate();
     if (current.includes(String(node.id).slice(0, 8))) return { path: file, content: current };
-    const line = globalIndexLine(node);
-    let next = insertIntoSection(current, '任务组索引', line);
+    const line = globalIndexLine(node, en);
+    let next = insertIntoSection(current, G.index, line);
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     next = insertIntoSection(
       next,
-      SECTIONS.log,
-      `- ${new Date().toISOString().slice(0, 16).replace('T', ' ')} [card] 新建任务组：${node.title}（${node.id.slice(0, 8)}）`
+      G.log,
+      en
+        ? `- ${stamp} [card] New task group: ${node.title} (${node.id.slice(0, 8)})`
+        : `- ${stamp} [card] 新建任务组：${node.title}（${node.id.slice(0, 8)}）`
     );
     next = touchHeader(next);
     atomicWrite(file, next);
@@ -248,6 +406,8 @@ async function appendGlobalIndex(node) {
 
 async function removeGlobalIndex(nodeId) {
   const file = ensureGlobalSync();
+  const en = isEnglish();
+  const G = globalSections();
   return withLock(file, async () => {
     const current = readFileIfExists(file) || globalTemplate();
     const key = String(nodeId).slice(0, 8);
@@ -256,11 +416,12 @@ async function removeGlobalIndex(nodeId) {
       .filter((line) => !(line.trim().startsWith('- ') && line.includes(`ID ${key}`)))
       .join('\n');
     if (index === current) return { path: file, content: current };
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const next = touchHeader(
       insertIntoSection(
         index,
-        SECTIONS.log,
-        `- ${new Date().toISOString().slice(0, 16).replace('T', ' ')} [card] 删除任务组（${key}）`
+        G.log,
+        en ? `- ${stamp} [card] Deleted task group (${key})` : `- ${stamp} [card] 删除任务组（${key}）`
       )
     );
     atomicWrite(file, next);
@@ -268,22 +429,36 @@ async function removeGlobalIndex(nodeId) {
   });
 }
 
-function normalizeGlobalSection(name) {
+function normalizeGlobalSection(name, en = isEnglish()) {
   const key = String(name || 'done').trim();
-  if (/^(done|完成|已完成|修改)/i.test(key)) return '已完成修改';
-  if (/^(todo|待办)/i.test(key)) return 'TODO';
-  if (/^(rule|rules|规则|决策)/i.test(key)) return '规则 / 决策';
-  if (/^(issue|issues|blocker|阻塞|风险|问题)/i.test(key)) return '已知风险 / 阻塞';
-  if (/^(goal|目标|概况)/i.test(key)) return '项目概况';
-  if (/^(files|file|文件)/i.test(key)) return '相关文件';
+  const G = globalSections();
+  if (en) {
+    if (/^(done|completed|changes|完成|已完成|修改)/i.test(key)) return G.done;
+    if (/^(todo|待办)/i.test(key)) return G.todo;
+    if (/^(rule|rules|decision|decisions|规则|决策)/i.test(key)) return G.rules;
+    if (/^(issue|issues|blocker|risk|risks|阻塞|风险|问题)/i.test(key)) return G.issues;
+    if (/^(goal|overview|概况|目标)/i.test(key)) return G.overview;
+    if (/^(index|groups|任务组索引)/i.test(key)) return G.index;
+    if (/^(files|file|文件)/i.test(key)) return G.files;
+    if (/^(log|changelog|变更记录)/i.test(key)) return G.log;
+    return key;
+  }
+  if (/^(done|完成|已完成|修改)/i.test(key)) return G.done;
+  if (/^(todo|待办)/i.test(key)) return G.todo;
+  if (/^(rule|rules|规则|决策)/i.test(key)) return G.rules;
+  if (/^(issue|issues|blocker|阻塞|风险|问题)/i.test(key)) return G.issues;
+  if (/^(goal|目标|概况)/i.test(key)) return G.overview;
+  if (/^(files|file|文件)/i.test(key)) return G.files;
   return key;
 }
 
 async function appendGlobal(section, content, tag = 'global') {
   const file = ensureGlobalSync();
-  const target = normalizeGlobalSection(section);
+  const en = isEnglish();
+  const G = globalSections();
+  const target = normalizeGlobalSection(section, en);
   const line = String(content || '').trim();
-  if (!line) throw new Error('内容不能为空');
+  if (!line) throw new Error(msg('Content cannot be empty', '内容不能为空'));
   return withLock(file, async () => {
     const current = readFileIfExists(file) || globalTemplate();
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
@@ -291,7 +466,7 @@ async function appendGlobal(section, content, tag = 'global') {
     const isTodo = /todo|待办/i.test(target);
     const rendered = isTodo ? `- [ ] ${clean}` : `- ${stamp} [${tag}] ${clean}`;
     let next = insertIntoSection(current, target, rendered);
-    next = insertIntoSection(next, SECTIONS.log, `- ${stamp} [${tag}] ${target}：${clean}`);
+    next = insertIntoSection(next, G.log, `- ${stamp} [${tag}] ${target}${en ? ': ' : '：'}${clean}`);
     next = touchHeader(next);
     atomicWrite(file, next);
     return { path: file, content: next };
@@ -301,7 +476,7 @@ async function appendGlobal(section, content, tag = 'global') {
 async function replaceGlobal(content) {
   const file = ensureGlobalSync();
   const text = String(content || '').trim();
-  if (!text) throw new Error('内容不能为空');
+  if (!text) throw new Error(msg('Content cannot be empty', '内容不能为空'));
   return withLock(file, async () => {
     atomicWrite(file, `${text}\n`);
     return { path: file, content: `${text}\n` };
@@ -311,7 +486,10 @@ async function replaceGlobal(content) {
 function readGlobalForPrompt() {
   try {
     const { content } = readGlobal();
-    return content.length > MAX_GLOBAL_DOC ? `${content.slice(0, MAX_GLOBAL_DOC)}\n…（全局工作文档已截断）` : content;
+    if (content.length <= MAX_GLOBAL_DOC) return content;
+    return `${content.slice(0, MAX_GLOBAL_DOC)}${
+      isEnglish() ? '\n… (global workdoc truncated)' : '\n…（全局工作文档已截断）'
+    }`;
   } catch {
     return '';
   }
@@ -346,7 +524,10 @@ function read(node) {
 }
 
 function touchHeader(text) {
-  return text.replace(/> 最后更新：.*$/m, `> 最后更新：${new Date().toISOString()}`);
+  const now = new Date().toISOString();
+  return text
+    .replace(/> 最后更新：.*$/m, `> 最后更新：${now}`)
+    .replace(/> Last updated:.*$/m, `> Last updated: ${now}`);
 }
 
 function sectionBounds(text, title) {
@@ -376,7 +557,14 @@ function insertIntoSection(text, title, bullet) {
   const { lines, start, end } = found;
   const body = lines.slice(start + 1, end);
   while (body.length && !body[body.length - 1].trim()) body.pop();
-  const cleaned = body.filter((line) => !/^_?(暂无|待补充)[。.]?_?$/.test(line.trim()));
+  const cleaned = body.filter((line) => {
+    const value = line.trim();
+    // Chinese placeholders (short "暂无。" and longer "_待补充：…_" variants).
+    if (/^_?(暂无|待补充)[^\n]*_?$/.test(value)) return false;
+    // English placeholders written by the English template.
+    if (/^_?(none|none yet|tbd|to be filled)\b[^\n]*_?\.?_?$/i.test(value)) return false;
+    return true;
+  });
   cleaned.push(bullet);
   cleaned.push('');
   return [...lines.slice(0, start + 1), ...cleaned, ...lines.slice(end)].join('\n');
@@ -384,37 +572,49 @@ function insertIntoSection(text, title, bullet) {
 
 function normalizeSection(name) {
   const key = String(name || '').trim();
+  const S = sections();
   return (
     {
-      done: SECTIONS.done,
-      完成: SECTIONS.done,
-      修改: SECTIONS.done,
-      todo: SECTIONS.todo,
-      待办: SECTIONS.todo,
-      rule: SECTIONS.rules,
-      规则: SECTIONS.rules,
-      决策: SECTIONS.rules,
-      issue: SECTIONS.issues,
-      阻塞: SECTIONS.issues,
-      file: SECTIONS.files,
-      文件: SECTIONS.files,
-      goal: SECTIONS.goal,
-      目标: SECTIONS.goal,
-    }[key] || SECTIONS.done
+      done: S.done,
+      完成: S.done,
+      修改: S.done,
+      completed: S.done,
+      changes: S.done,
+      todo: S.todo,
+      待办: S.todo,
+      rule: S.rules,
+      rules: S.rules,
+      规则: S.rules,
+      决策: S.rules,
+      mandatory: S.rules,
+      issue: S.issues,
+      issues: S.issues,
+      阻塞: S.issues,
+      blocker: S.issues,
+      file: S.files,
+      files: S.files,
+      文件: S.files,
+      goal: S.goal,
+      goals: S.goal,
+      scope: S.goal,
+      目标: S.goal,
+    }[key] || S.done
   );
 }
 
 async function writeSection(node, section, content, tag = 'update') {
   const file = ensureSync(node);
+  const en = isEnglish();
+  const S = sections();
   const line = String(content || '').trim();
-  if (!line) throw new Error('内容不能为空');
+  if (!line) throw new Error(msg('Content cannot be empty', '内容不能为空'));
   return withLock(file, async () => {
     const current = readFileIfExists(file) || template(node);
     const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ');
     const clean = line.replace(/\r?\n/g, ' ').replace(/^[-*]\s*/, '');
     const bullet = `- ${stamp} [${tag}] ${clean}`;
     let next = touchHeader(insertIntoSection(current, section, bullet));
-    next = insertIntoSection(next, SECTIONS.log, `- ${stamp} [${tag}] ${section}：${clean}`);
+    next = insertIntoSection(next, S.log, `- ${stamp} [${tag}] ${section}${en ? ': ' : '：'}${clean}`);
     next = touchHeader(next);
     atomicWrite(file, next);
     return { path: file, content: next };
@@ -422,7 +622,7 @@ async function writeSection(node, section, content, tag = 'update') {
 }
 
 async function appendDone(node, content, tag) {
-  return writeSection(node, SECTIONS.done, content, tag || 'done');
+  return writeSection(node, sections().done, content, tag || 'done');
 }
 
 async function addTodo(node, content) {
@@ -430,23 +630,27 @@ async function addTodo(node, content) {
   return withLock(file, async () => {
     const current = readFileIfExists(file) || template(node);
     const text = String(content || '').trim();
-    if (!text) throw new Error('TODO 不能为空');
-    const next = touchHeader(insertIntoSection(current, SECTIONS.todo, `- [ ] ${text.replace(/^[-*]\s*\[.\]\s*/, '')}`));
+    if (!text) throw new Error(msg('TODO cannot be empty', 'TODO 不能为空'));
+    const next = touchHeader(
+      insertIntoSection(current, sections().todo, `- [ ] ${text.replace(/^[-*]\s*\[.\]\s*/, '')}`)
+    );
     atomicWrite(file, next);
     return { path: file, content: next };
   });
 }
 
 async function addRule(node, content) {
-  return writeSection(node, SECTIONS.rules, content, 'rule');
+  return writeSection(node, sections().rules, content, 'rule');
 }
 
 async function markDone(node, needle) {
   const file = ensureSync(node);
+  const en = isEnglish();
+  const S = sections();
   return withLock(file, async () => {
     const current = readFileIfExists(file) || template(node);
     const text = String(needle || '').trim();
-    if (!text) throw new Error('请提供要完成的 TODO 文本');
+    if (!text) throw new Error(msg('Provide the TODO text to complete', '请提供要完成的 TODO 文本'));
     let changed = false;
     const next = current.replace(/^- \[ \] (.*)$/gm, (line, body) => {
       if (!changed && body.includes(text)) {
@@ -455,9 +659,21 @@ async function markDone(node, needle) {
       }
       return line;
     });
-    if (!changed) throw new Error(`没有找到包含「${text}」的未完成 TODO`);
+    if (!changed) {
+      throw new Error(
+        en
+          ? `No open TODO containing “${text}” was found`
+          : `没有找到包含「${text}」的未完成 TODO`
+      );
+    }
     const stamped = touchHeader(
-      insertIntoSection(next, SECTIONS.log, `- ${new Date().toISOString().slice(0, 16).replace('T', ' ')} [todo] 完成：${text}`)
+      insertIntoSection(
+        next,
+        S.log,
+        `- ${new Date().toISOString().slice(0, 16).replace('T', ' ')} [todo] ${
+          en ? 'Completed: ' : '完成：'
+        }${text}`
+      )
     );
     atomicWrite(file, stamped);
     return { path: file, content: stamped };
@@ -467,7 +683,7 @@ async function markDone(node, needle) {
 async function replaceContent(node, content) {
   const file = ensureSync(node);
   const text = String(content || '').trim();
-  if (!text) throw new Error('内容不能为空');
+  if (!text) throw new Error(msg('Content cannot be empty', '内容不能为空'));
   return withLock(file, async () => {
     atomicWrite(file, `${text}\n`);
     return { path: file, content: `${text}\n` };
@@ -476,6 +692,64 @@ async function replaceContent(node, content) {
 
 function promptForPrompt(node) {
   const card = node.taskCard || {};
+  if (isEnglish()) {
+    return `You are the initialization agent for a DevAtlas task-group workdoc. Generate a workdoc shared by multiple Claude Code sessions for one task group.
+
+## Task Group
+- Title: ${node.title}
+- Subtitle: ${node.subtitle || ''}
+- Working directory: ${node.cwd || store.get().project.root}
+- This group's workdoc: ${relativeFor(node.title, node.id)}
+- Global workdoc (read-only reference; write via workdoc global): ${globalFile()}
+
+## Task Card
+- Why: ${card.why || '(empty)'}
+- Discussed: ${card.discussed || '(empty)'}
+- Steps: ${card.steps || '(empty)'}
+- Progress: ${card.progress || '(empty)'}
+- Current blocker: ${card.blocker || '(empty)'}
+- Next: ${card.next || '(empty)'}
+- Percent: ${card.percent || 0}%
+
+## Global Workdoc (must stay aligned; do not repeat its existing global decisions)
+${readGlobalForPrompt() || '(none)'}
+
+## Output requirements
+Output only one Markdown document — no code fences, no explanation. Use exactly these sections:
+
+# Task Card: ${node.title} · Workdoc
+
+> Task group ID: ${node.id}
+> Purpose: shared working memory for all Claude Code sessions in this task group.
+> Write rule: writes must go through the workdoc command (auto-locked); never overwrite this file with Edit/Write.
+
+## 1. Goals & Scope
+(2-4 sentences defining the boundaries and what is out of scope)
+
+## 2. Completed Changes
+_None yet. Append with the workdoc command when done._
+
+## 3. Mandatory Rules
+(Extract 2-5 rules from the task card and project constraints that every session must follow.)
+
+## 4. TODO
+(Break the task-card steps into 3-8 checkable items, formatted as - [ ] ...)
+
+## 5. Known Issues
+(Write _None._ if there are none.)
+
+## 6. Related Files
+(Infer the 2-6 most likely directories/files from the task description; write "TBD" when unsure.)
+
+## 7. Change Log
+- <current time> [init] Workdoc initialized by DevAtlas
+
+Rules:
+1. Do not invent completed changes; at initialization, Completed Changes must be none.
+2. TODOs must be specific and executable.
+3. Write entirely in English, except file names and technical terms.
+4. Do not output JSON or Markdown code fences.`;
+  }
   return `你是 DevAtlas 任务组工作文档的初始化 agent。请为一个任务组生成一份供多个 Claude Code 会话共享的工作文档。
 
 ## 任务组
@@ -483,7 +757,7 @@ function promptForPrompt(node) {
 - 副标题：${node.subtitle || ''}
 - 工作目录：${node.cwd || store.get().project.root}
 - 本任务组工作文档：${relativeFor(node.title, node.id)}
-- 全局工作文档（只读参考，写入用 workdoc global）：${GLOBAL_FILE}
+- 全局工作文档（只读参考，写入用 workdoc global）：${globalFile()}
 
 ## 任务卡
 - 为什么做：${card.why || '（空）'}
@@ -536,6 +810,7 @@ _暂无。完成后用 workdoc 命令追加。_
 
 async function initializeWithAgent(node) {
   const ai = require('./ai');
+  const en = isEnglish();
   const file = ensureSync(node);
   if (!fs.existsSync(file)) fs.writeFileSync(file, template(node), 'utf8');
   const settings = store.get().settings;
@@ -556,7 +831,7 @@ async function initializeWithAgent(node) {
     .replace(/^```(?:markdown|md)?\s*/i, '')
     .replace(/```\s*$/i, '')
     .trim();
-  const start = clean.indexOf('# 任务卡');
+  const start = clean.indexOf(en ? '# Task Card' : '# 任务卡');
   const body = start >= 0 ? clean.slice(start) : clean;
   const broken = (value) =>
     !value ||
@@ -565,11 +840,19 @@ async function initializeWithAgent(node) {
     /DSML|invoke name=|<\/?antml|function_calls/i.test(value);
   if (!body || body.length < 40) {
     if (broken(readFileIfExists(file) || '')) atomicWrite(file, template(node));
-    return { ok: false, error: 'AI 返回内容过短', path: file };
+    return {
+      ok: false,
+      error: en ? 'AI returned too little content' : 'AI 返回内容过短',
+      path: file,
+    };
   }
   if (broken(body) || !/^##\s/m.test(body)) {
     if (broken(readFileIfExists(file) || '')) atomicWrite(file, template(node));
-    return { ok: false, error: 'AI 返回了工具调用而不是文档内容', path: file };
+    return {
+      ok: false,
+      error: en ? 'AI returned a tool call instead of document content' : 'AI 返回了工具调用而不是文档内容',
+      path: file,
+    };
   }
   await withLock(file, async () => {
     atomicWrite(file, `${touchHeader(body)}\n`);
@@ -580,16 +863,69 @@ async function initializeWithAgent(node) {
 function readForPrompt(node) {
   try {
     const { content } = read(node);
-    return content.length > MAX_PROMPT_DOC ? `${content.slice(0, MAX_PROMPT_DOC)}\n…（工作文档已截断）` : content;
+    if (content.length <= MAX_PROMPT_DOC) return content;
+    return `${content.slice(0, MAX_PROMPT_DOC)}${
+      isEnglish() ? '\n… (workdoc truncated)' : '\n…（工作文档已截断）'
+    }`;
   } catch {
     return '';
   }
 }
 
+/**
+ * Extract high-signal bullets from a workdoc, accepting BOTH Chinese and English
+ * headings so mixed-language boards keep working:
+ *   已完成修改 / Completed Changes
+ *   必须记住的规则 / Mandatory Rules
+ *   已知问题 / Known Issues
+ *   TODO
+ */
+const HIGHLIGHT_SECTIONS = {
+  done: ['已完成修改', 'Completed Changes'],
+  rules: ['必须记住的规则 / 决策', '必须记住的规则', 'Mandatory Rules'],
+  issues: ['已知问题 / 阻塞', '已知问题', 'Known Issues'],
+  todo: ['TODO'],
+};
+
+function extractWorkdocHighlights(content) {
+  const result = { done: [], rules: [], issues: [], todo: [] };
+  const lines = String(content || '').split(/\r?\n/);
+  let current = null;
+  for (const line of lines) {
+    const heading = line.match(/^##\s+\d*\.?\s*(.+?)\s*$/);
+    if (heading) {
+      const title = heading[1].trim();
+      current = null;
+      for (const [key, names] of Object.entries(HIGHLIGHT_SECTIONS)) {
+        if (names.some((name) => title === name || title.includes(name))) {
+          current = key;
+          break;
+        }
+      }
+      continue;
+    }
+    if (!current) continue;
+    const text = line
+      .replace(/^[-*]\s*(\[[ xX]\]\s*)?/, '')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!text) continue;
+    if (/^_?(暂无|待补充)/.test(text)) continue;
+    if (/^_?(none|none yet|tbd|to be filled)\b/i.test(text)) continue;
+    result[current].push(text);
+  }
+  return result;
+}
+
 module.exports = {
   WORKDOC_DIR,
-  GLOBAL_FILE,
+  get GLOBAL_FILE() {
+    return globalFile();
+  },
+  globalFile,
   SECTIONS,
+  SECTIONS_EN,
+  extractWorkdocHighlights,
   fileFor,
   ensureSync,
   ensureAll,

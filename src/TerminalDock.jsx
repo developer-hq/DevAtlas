@@ -4,6 +4,7 @@ import ContextExtractButton from './ContextExtractButton.jsx';
 import MultiConvWorkspace from './MultiConvWorkspace.jsx';
 import { resolveLinkFlowState } from './ContextLinkEdge.jsx';
 import { cliMeta } from './api.js';
+import { useI18n } from './i18n.js';
 import { activityOf, formatActivity, isLive, statusMeta } from './status.js';
 
 const RECT_KEY = 'devatlas.dock.rect';
@@ -72,6 +73,7 @@ export default function TerminalDock({
   busy,
   epoch,
 }) {
+  const { t, lang, isEn } = useI18n();
   const [rect, setRect] = useState(loadRect);
   const [interacting, setInteracting] = useState(false);
   const [maximized, setMaximized] = useState(false);
@@ -210,7 +212,7 @@ export default function TerminalDock({
     setMaximized(true);
   };
 
-  const meta = statusMeta(conv.status);
+  const meta = statusMeta(conv.status, lang);
   const cli = cliMeta(conv.cliType);
   const isShell = conv.cliType === 'shell';
   const live = isLive(conv.status);
@@ -295,35 +297,39 @@ export default function TerminalDock({
           if (event.target.closest('button, select, a, input, textarea')) return;
           toggleMaximize();
         }}
-        title="拖动标题栏移动 · 双击最大化"
+        title={t('dock.dragTitle')}
       >
         <div className="dock-traffic">
-          <button className="traffic-dot close" onClick={onClose} title="收起终端（Keep running）" />
+          <button className="traffic-dot close" onClick={onClose} title={t('dock.minimizeKeep')} />
           <span className="traffic-dot min" />
-          <span className="traffic-dot max" onClick={toggleMaximize} title={maximized ? '还原窗口' : '最大化'} />
+          <span
+            className="traffic-dot max"
+            onClick={toggleMaximize}
+            title={maximized ? t('dock.restore') : t('dock.maximize')}
+          />
         </div>
 
-        <div className="dock-mode-switch" role="tablist" aria-label="终端窗口模式">
+        <div className="dock-mode-switch" role="tablist" aria-label={t('dock.windowMode')}>
           <button
             type="button"
             role="tab"
             aria-selected={!isMulti}
             className={`mode-seg ${!isMulti ? 'is-active' : ''}`}
-            title={`单对话模式：专注操作一个 ${cli.label} 终端`}
+            title={t('dock.singleTip', { cli: cli.label })}
             onClick={() => switchMode('single')}
           >
-            单对话
+            {t('dock.single')}
           </button>
           <button
             type="button"
             role="tab"
             aria-selected={isMulti}
             className={`mode-seg ${isMulti ? 'is-active' : ''}`}
-            title="复杂模式：多 CC 画布 · 右键创建/派生/连线"
+            title={t('dock.multiTip')}
             onClick={() => switchMode('multi')}
           >
             <span className="mode-seg-glyph" aria-hidden="true">◈</span>
-            多对话画布
+            {t('multiconv.title')}
             {canvasConvCount > 0 && <span className="mode-seg-badge">{canvasConvCount}</span>}
           </button>
         </div>
@@ -332,8 +338,10 @@ export default function TerminalDock({
           {isMulti ? (
             <>
               <span className="dock-kicker">MULTI CANVAS</span>
-              <strong>多对话画布</strong>
-              <span className="dock-activity">{canvasConvCount} 个 CC 终端</span>
+              <strong>{t('multiconv.title')}</strong>
+              <span className="dock-activity">
+                {isEn ? `${canvasConvCount} CC terminals` : `${canvasConvCount} 个 CC 终端`}
+              </span>
             </>
           ) : (
             <>
@@ -341,7 +349,7 @@ export default function TerminalDock({
               <span className="dock-node">{node.title}</span>
               <span className="dock-slash">/</span>
               <strong>{conv.title}</strong>
-              <span className="dock-activity" title="最近一次活动时间">
+              <span className="dock-activity" title={t('dock.lastActive')}>
                 {formatActivity(activityOf(conv))}
               </span>
               <span className={`status-pill tone-${meta.tone}`}>
@@ -363,9 +371,11 @@ export default function TerminalDock({
             >
               {conversationOptions.map((item) => (
                 <option key={item.conv.id} value={item.conv.id}>
-                  {item.complex ? `◈ ${item.memberCount > 1 ? item.memberCount : '多对话'} · ` : ''}
+                  {item.complex
+                    ? `◈ ${item.memberCount > 1 ? item.memberCount : isEn ? 'Multi' : '多对话'} · `
+                    : ''}
                   {item.node.title} / {item.conv.title} · {formatActivity(activityOf(item.conv))} ·{' '}
-                  {statusMeta(item.conv.status).short}
+                  {statusMeta(item.conv.status, lang).short}
                 </option>
               ))}
             </select>
@@ -380,8 +390,8 @@ export default function TerminalDock({
             <button
               type="button"
               className="icon-btn"
-              title="插入图片（支持粘贴 / 拖拽 / 选择文件，不自动发送）"
-              aria-label="插入图片"
+              title={t('dock.insertImage')}
+              aria-label={isEn ? 'Insert image' : '插入图片'}
               disabled={!live || handoffLocked || busy}
               onClick={() => terminalRef.current?.openImagePicker?.()}
             >
@@ -409,16 +419,24 @@ export default function TerminalDock({
           {!isMulti && live ? (
             <>
               <button className="btn tiny" onClick={handleRestart} disabled={busy}>
-                重启
+                {isEn ? 'Restart' : '重启'}
               </button>
               <button className="btn tiny danger" onClick={handleStop} disabled={busy || conv.status === 'stopping'}>
-                停止
+                {t('dock.stop')}
               </button>
             </>
           ) : (
             !isMulti && (
               <button className="btn tiny primary" onClick={handleStart} disabled={busy || conv.status === 'starting'}>
-                {conv.status === 'exited' ? '重新启动' : conv.status === 'stopped' ? '再次启动' : '启动'}
+                {conv.status === 'exited'
+                  ? isEn
+                    ? 'Restart'
+                    : '重新启动'
+                  : conv.status === 'stopped'
+                    ? isEn
+                      ? 'Resume'
+                      : '再次启动'
+                    : t('dock.start')}
               </button>
             )
           )}
@@ -426,7 +444,7 @@ export default function TerminalDock({
             <>
               <button
                 className="icon-btn"
-                title={isShell ? '重置终端日志' : `新建 ${cli.label} 会话（清空上下文）`}
+                title={isShell ? t('dock.resetLog') : t('dock.newSessionTip', { cli: cli.label })}
                 onClick={onReset}
                 disabled={busy}
               >
@@ -434,7 +452,7 @@ export default function TerminalDock({
               </button>
               <button
                 className="icon-btn"
-                title={IS_MAC ? '在 Finder 中打开工作目录' : '在资源管理器中打开工作目录'}
+                title={IS_MAC ? t('dock.openFolderFinder') : t('dock.openFolderExplorer')}
                 onClick={onOpenFolder}
               >
                 ⌂
@@ -443,12 +461,12 @@ export default function TerminalDock({
           )}
           <button
             className="icon-btn"
-            title={maximized ? '还原窗口大小' : '铺满窗口'}
+            title={maximized ? t('dock.restoreSize') : isEn ? 'Fill window' : '铺满窗口'}
             onClick={toggleMaximize}
           >
             {maximized ? '⤡' : '⤢'}
           </button>
-          <button className="icon-btn" title="收起（进程继续运行）" onClick={onClose}>
+          <button className="icon-btn" title={t('dock.minimize')} onClick={onClose}>
             ✕
           </button>
         </div>
@@ -490,25 +508,33 @@ export default function TerminalDock({
               <div className={`dock-overlay ${conv.status === 'starting' ? 'is-busy' : ''}`}>
                 <div className="dock-overlay-card">
                   <div className="overlay-badge" style={{ borderColor: meta.color, color: meta.color }}>
-                    {conv.status === 'starting' ? '正在启动' : conv.status === 'stopping' ? '正在停止' : '终端待命'}
+                    {conv.status === 'starting'
+                      ? t('dock.starting')
+                      : conv.status === 'stopping'
+                        ? t('dock.stopping')
+                        : t('dock.terminalIdle')}
                   </div>
                   <h2>{conv.title}</h2>
                   <p>
                     {isShell
                       ? conv.status === 'exited'
-                        ? `上一次 Bash 终端进程已退出${conv.lastExitCode !== null ? `（代码 ${conv.lastExitCode}）` : ''}。重新打开会启动一个新的本地 Shell。`
+                        ? isEn
+                          ? `The previous Bash process exited${conv.lastExitCode !== null ? ` (exit code ${conv.lastExitCode})` : ''}. Reopening starts a fresh local shell.`
+                          : `上一次 Bash 终端进程已退出${conv.lastExitCode !== null ? `（代码 ${conv.lastExitCode}）` : ''}。重新打开会启动一个新的本地 Shell。`
                         : conv.status === 'stopping'
-                          ? '正在结束 Bash 终端进程…'
+                          ? t('dock.stoppingShell')
                           : conv.status === 'starting'
-                            ? '正在打开本地 Bash 终端，稍候…'
-                            : '这个对话还没有启动终端。启动后会在这里打开本地 Bash 终端。'
+                            ? t('dock.openingShell')
+                            : t('dock.idleHintShell')
                       : conv.status === 'exited'
-                        ? `上一次进程异常退出${conv.lastExitCode !== null ? `（代码 ${conv.lastExitCode}）` : ''}。重新启动会带着同一个 ${cli.label} 会话继续。`
+                        ? isEn
+                          ? `The previous process exited unexpectedly${conv.lastExitCode !== null ? ` (exit code ${conv.lastExitCode})` : ''}. Restarting resumes the same ${cli.label} session.`
+                          : `上一次进程异常退出${conv.lastExitCode !== null ? `（代码 ${conv.lastExitCode}）` : ''}。重新启动会带着同一个 ${cli.label} 会话继续。`
                         : conv.status === 'stopping'
-                          ? `正在结束 ${cli.label} 进程…`
+                          ? t('dock.stoppingCli', { cli: cli.label })
                           : conv.status === 'starting'
-                            ? `正在启动 ${cli.label}，稍候…`
-                            : `这个对话还没有启动终端。启动后会在这里直接操作 ${cli.label}。`}
+                            ? t('dock.openingCli', { cli: cli.label })
+                            : t('dock.idleHintCli', { cli: cli.label })}
                   </p>
                   {conv.status === 'starting' || conv.status === 'stopping' ? (
                     <div className="spinner" />
@@ -517,22 +543,28 @@ export default function TerminalDock({
                       <button className="btn primary" onClick={handleStart} disabled={busy}>
                         {isShell
                           ? conv.status === 'exited' || conv.status === 'stopped'
-                            ? '重新打开 Bash 终端'
-                            : '打开 Bash 终端'
+                            ? t('dock.reopenShell')
+                            : t('dock.openShell')
                           : conv.status === 'exited' || conv.status === 'stopped'
-                            ? `重新启动 ${cli.label}`
-                            : `启动 ${cli.label}`}
+                            ? isEn
+                              ? `Resume ${cli.label}`
+                              : `重新启动 ${cli.label}`
+                            : t('dock.startTip', { cli: cli.label })}
                       </button>
                       <button className="btn" onClick={onClose}>
-                        先收起
+                        {isEn ? 'Hide for now' : '先收起'}
                       </button>
                     </div>
                   )}
                   <div className="overlay-foot">
                     {isShell
-                      ? '本地 Shell'
-                      : `会话 ${conv.sessionId ? String(conv.sessionId).slice(0, 8) : '待绑定'}`}{' '}
-                    · 工作目录 {cwd}
+                      ? t('dock.localShell')
+                      : t('dock.session', {
+                          short: conv.sessionId
+                            ? String(conv.sessionId).slice(0, 8)
+                            : t('dock.unbound'),
+                        })}{' '}
+                    · {isEn ? 'Working dir' : '工作目录'} {cwd}
                   </div>
                 </div>
               </div>
@@ -542,10 +574,16 @@ export default function TerminalDock({
               <div className="dock-handoff-lock" role="status" aria-live="polite">
                 <div className="dock-handoff-card">
                   <span className="spinner" aria-hidden="true" />
-                  <strong>正在同步上游上下文</strong>
-                  <p>已向此对话投递上下文，等待 {cli.label} 回复后自动解锁并固化连线…</p>
+                  <strong>{isEn ? 'Syncing upstream context' : '正在同步上游上下文'}</strong>
+                  <p>
+                    {isEn
+                      ? `Context has been delivered to this chat; waiting for ${cli.label} to reply before unlocking and locking the links…`
+                      : `已向此对话投递上下文，等待 ${cli.label} 回复后自动解锁并固化连线…`}
+                  </p>
                   <span className="dock-handoff-token">
-                    {handoffLock?.linkIds?.length || 0} 条连线投递中
+                    {isEn
+                      ? `${handoffLock?.linkIds?.length || 0} link(s) delivering`
+                      : `${handoffLock?.linkIds?.length || 0} 条连线投递中`}
                   </span>
                 </div>
               </div>
@@ -557,19 +595,23 @@ export default function TerminalDock({
       {isMulti ? (
         <footer className="dock-foot">
           <span className="foot-dot" style={{ background: 'var(--gold)' }} />
-          <span>复杂模式 · 多 CC 画布</span>
+          <span>{isEn ? 'Multi mode · Multi-CC canvas' : '复杂模式 · 多 CC 画布'}</span>
           <span className="foot-sep">·</span>
-          <span>连线数 {linkTotal}</span>
+          <span>{isEn ? `Links ${linkTotal}` : `连线数 ${linkTotal}`}</span>
           <span className="foot-sep">·</span>
-          <span>锁定 {lockTotal}</span>
+          <span>{isEn ? `Locked ${lockTotal}` : `锁定 ${lockTotal}`}</span>
           <span className="foot-sep">·</span>
           <span className={flowActiveCount > 0 ? 'foot-flow-active' : ''}>
-            流控激活 {flowActiveCount}
+            {isEn ? `Flow armed ${flowActiveCount}` : `流控激活 ${flowActiveCount}`}
           </span>
           <span className="foot-spacer" />
-          <span className="foot-hint">右键画布：新建 CC · 派生 B · 双向连线</span>
+          <span className="foot-hint">
+            {isEn
+              ? 'Right-click canvas: New CC · Derive B · Bidirectional link'
+              : '右键画布：新建 CC · 派生 B · 双向连线'}
+          </span>
           <span className="foot-sep">·</span>
-          <span>{canvasConvCount} 个对话</span>
+          <span>{isEn ? `${canvasConvCount} chats` : `${canvasConvCount} 个对话`}</span>
         </footer>
       ) : (
         <footer className="dock-foot">
@@ -580,8 +622,8 @@ export default function TerminalDock({
           <span className="foot-sep">·</span>
           <span className="mono">
             {isShell
-              ? '本地 Shell'
-              : `session ${conv.sessionId ? String(conv.sessionId).slice(0, 8) : '待绑定'}`}
+              ? t('dock.localShell')
+              : `session ${conv.sessionId ? String(conv.sessionId).slice(0, 8) : t('dock.unbound')}`}
           </span>
           <span className="foot-sep">·</span>
           <span className="mono ellipsis" title={cwd}>
@@ -590,14 +632,18 @@ export default function TerminalDock({
           <span className="foot-spacer" />
           <span className="foot-hint">
             {IS_MAC
-              ? `${MOD_KEY}C 复制 · ${MOD_KEY}V 粘贴 · Ctrl+C 中断`
-              : `${MOD_KEY}C 复制 · ${MOD_KEY}V 粘贴`}
-            {!isShell && ' · 粘贴/拖入图片'}
+              ? t('dock.copyPaste', { key: MOD_KEY })
+              : t('dock.copyPasteNoBreak', { key: MOD_KEY })}
+            {!isShell && t('dock.pasteImageHint')}
           </span>
           <span className="foot-sep">·</span>
-          <span>最后活动 {formatActivity(activityOf(conv))}</span>
+          <span>
+            {isEn
+              ? `Last active ${formatActivity(activityOf(conv))}`
+              : `最后活动 ${formatActivity(activityOf(conv))}`}
+          </span>
           <span className="foot-sep">·</span>
-          <span>PTY 在后台运行</span>
+          <span>{isEn ? 'PTY stays running in background' : 'PTY 在后台运行'}</span>
         </footer>
       )}
 

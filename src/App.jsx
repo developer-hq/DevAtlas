@@ -11,6 +11,7 @@ import CliSetupSuggestionModal from './CliSetupSuggestionModal.jsx';
 import RoadmapDrawer, { isRunLive } from './RoadmapDrawer.jsx';
 import { api, cliMeta, isValidCliType } from './api.js';
 import { isLive } from './status.js';
+import { getLang, normalizeLang, t as tGlobal, useI18n } from './i18n.js';
 
 const IS_MAC =
   typeof navigator !== 'undefined' &&
@@ -62,6 +63,11 @@ function findConversation(state, convId) {
 }
 
 const AI_CLI_IDS = ['claude', 'agy', 'codex'];
+
+// Read the live module language: safe inside callbacks that run after a toggle.
+function isEnglishNow() {
+  return getLang() === 'en';
+}
 
 function buildCliIndex(list) {
   const byId = {};
@@ -158,6 +164,7 @@ function applyStatus(previous, message) {
 }
 
 export default function App() {
+  const { t, lang, isEn, setLang } = useI18n();
   const [state, setState] = useState(null);
   const [claude, setClaude] = useState(null);
   const [clis, setClis] = useState(null);
@@ -212,6 +219,9 @@ export default function App() {
   const [docBusy, setDocBusy] = useState(false);
   const toastTimer = useRef(null);
   const clipboardRef = useRef(null);
+  // 语言同步：URL ?lang= 永远优先；用户手动切换过就不再被项目设置覆盖。
+  const langTouchedRef = useRef(false);
+  const settingsLangSyncedRef = useRef(false);
 
   // 至少有一个可用 AI CLI 才允许 AI 生成；shell 不计入。
   const hasAnyAiCli = clis ? anyAiCliFound(clis) : true;
@@ -310,6 +320,30 @@ export default function App() {
     return () => window.clearTimeout(toastTimer.current);
   }, [refresh]);
 
+  // 项目设置里的语言在状态首次加载后同步一次；URL ?lang= 明确指定时不覆盖。
+  useEffect(() => {
+    if (settingsLangSyncedRef.current || !state) return;
+    settingsLangSyncedRef.current = true;
+    let hasUrlLang = false;
+    try {
+      hasUrlLang = Boolean(new URLSearchParams(window.location.search || '').get('lang'));
+    } catch {}
+    if (hasUrlLang || langTouchedRef.current) return;
+    const preferred = normalizeLang(state.settings?.language);
+    if (preferred && preferred !== lang) setLang(preferred);
+  }, [state, lang, setLang]);
+
+  // 顶栏「中 / EN」：立即切换、写入 localStorage，并在后台持久化到项目设置。
+  const toggleLang = useCallback(() => {
+    const next = isEn ? 'zh' : 'en';
+    langTouchedRef.current = true;
+    setLang(next);
+    try {
+      localStorage.setItem('devatlas.lang', next);
+    } catch {}
+    api.saveSettings({ language: next }).catch(() => {});
+  }, [isEn, setLang]);
+
   // 首次检测到没有任何 AI CLI 时自动弹出一次安装引导；之后不再打扰。
   useEffect(() => {
     if (!clis || hasAnyAiCli || setupAutoShownRef.current) return;
@@ -323,8 +357,8 @@ export default function App() {
       const info = await api.getClis(true);
       const next = normalizeClis(info);
       if (next) setClis(next);
-      if (next && anyAiCliFound(next)) notify('CLI 检测完成，已找到可用的 AI CLI', 'ok');
-      else notify('仍未检测到可用的 AI CLI 工具', 'info');
+      if (next && anyAiCliFound(next)) notify(tGlobal('topbar.cliDetectedOk'), 'ok');
+      else notify(tGlobal('topbar.cliDetectedNone'), 'info');
     } catch (error) {
       notify(error.message);
     } finally {
@@ -463,8 +497,9 @@ export default function App() {
   );
 
   useEffect(() => {
-    document.title = runningCount > 0 ? `(${runningCount}) DevAtlas · 开发图谱` : 'DevAtlas · 开发图谱';
-  }, [runningCount]);
+    const base = isEn ? 'DevAtlas · Agent Atlas' : 'DevAtlas · 开发图谱';
+    document.title = runningCount > 0 ? `(${runningCount}) ${base}` : base;
+  }, [isEn, runningCount]);
 
   useEffect(() => {
     const onKey = (event) => {
@@ -496,7 +531,7 @@ export default function App() {
     async (convId) => {
       try {
         const result = await api.openFolder(convId || activeConvId || undefined);
-        notify(`已打开 ${result.dir}`, 'ok');
+        notify(isEnglishNow() ? `Opened ${result.dir}` : `已打开 ${result.dir}`, 'ok');
       } catch (error) {
         notify(error.message);
       }
@@ -513,7 +548,7 @@ export default function App() {
     } catch (error) {
       notify(error.message);
       // CLI 未安装：直接给出可复制的安装指引，而不是只丢一条报错。
-      if (/未找到.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
+      if (/未找到.*CLI|not found.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
     } finally {
       setBusy(false);
     }
@@ -524,8 +559,9 @@ export default function App() {
     setBusy(true);
     try {
       await api.stopConversation(activeConvId);
-      if (active?.conv?.cliType === 'shell') notify('Bash 终端已停止');
-      else notify('已停止，正在总结并更新任务卡…');
+      const en = isEnglishNow();
+      if (active?.conv?.cliType === 'shell') notify(en ? 'Bash terminal stopped' : 'Bash 终端已停止');
+      else notify(en ? 'Stopped — summarizing and updating the task card…' : '已停止，正在总结并更新任务卡…');
     } catch (error) {
       notify(error.message);
     } finally {
@@ -548,13 +584,18 @@ export default function App() {
 
   const reset = useCallback(async () => {
     if (!activeConvId) return;
-    const cli = cliMeta(active?.conv?.cliType);
-    if (!window.confirm(`新建会话会结束当前终端并清空这段对话的 ${cli.label} 上下文，继续？`)) return;
+    const cli = cliMeta(active?.conv?.cliType, getLang());
+    if (!window.confirm(tGlobal('dock.newSessionConfirm', { cli: cli.label }))) return;
     setBusy(true);
     try {
       await api.resetConversation(activeConvId);
       setEpoch((value) => value + 1);
-      notify(`已准备新的 ${cli.label} 会话，点击启动即可`, 'ok');
+      notify(
+        isEnglishNow()
+          ? `New ${cli.label} session ready — click Start`
+          : `已准备新的 ${cli.label} 会话，点击启动即可`,
+        'ok'
+      );
     } catch (error) {
       notify(error.message);
     } finally {
@@ -572,7 +613,7 @@ export default function App() {
         setEpoch((value) => value + 1);
       } catch (error) {
         notify(error.message);
-        if (/未找到.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
+        if (/未找到.*CLI|not found.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
       } finally {
         setBusy(false);
       }
@@ -587,8 +628,13 @@ export default function App() {
       try {
         await api.stopConversation(convId);
         const target = findConversation(state, convId)?.conv;
-        if (target?.cliType === 'shell') notify('Bash 终端已停止', 'info');
-        else notify('已停止，正在总结并更新任务卡…', 'info');
+        const en = isEnglishNow();
+        if (target?.cliType === 'shell') notify(en ? 'Bash terminal stopped' : 'Bash 终端已停止', 'info');
+        else
+          notify(
+            en ? 'Stopped — summarizing and updating the task card…' : '已停止，正在总结并更新任务卡…',
+            'info'
+          );
       } catch (error) {
         notify(error.message);
       } finally {
@@ -605,7 +651,7 @@ export default function App() {
       try {
         await api.restartConversation(convId, 112, 32);
         setEpoch((value) => value + 1);
-        notify('已重启对话终端', 'ok');
+        notify(isEnglishNow() ? 'Chat terminal restarted' : '已重启对话终端', 'ok');
       } catch (error) {
         notify(error.message);
       } finally {
@@ -751,19 +797,32 @@ export default function App() {
   const extractContextToClipboard = useCallback(
     async (convId, customPrompt = '') => {
       if (!convId) {
-        notify('请先选择一个对话再提取上下文');
+        notify(isEnglishNow() ? 'Select a chat before extracting context' : '请先选择一个对话再提取上下文');
         return false;
       }
       try {
         const result = await api.extractContext(convId, customPrompt);
         const text = typeof result === 'string' ? result : result?.text;
-        if (!text || !String(text).trim()) throw new Error('没有可复制的上下文');
+        if (!text || !String(text).trim()) {
+          throw new Error(isEnglishNow() ? 'No context to copy' : '没有可复制的上下文');
+        }
         const ok = await writeClipboardText(String(text));
-        if (!ok) throw new Error('写入剪贴板失败，请检查浏览器剪贴板权限');
-        notify(`已复制上下文，可直接 ${MOD_KEY}V`, 'ok');
+        if (!ok) {
+          throw new Error(
+            isEnglishNow()
+              ? 'Failed to write to the clipboard — check browser clipboard permission'
+              : '写入剪贴板失败，请检查浏览器剪贴板权限'
+          );
+        }
+        notify(
+          isEnglishNow()
+            ? `Context copied — paste with ${MOD_KEY}V`
+            : `已复制上下文，可直接 ${MOD_KEY}V`,
+          'ok'
+        );
         return true;
       } catch (error) {
-        notify(error?.message || '提取上下文失败');
+        notify(error?.message || tGlobal('multiconv.extract.failed'));
         return false;
       }
     },
@@ -774,7 +833,7 @@ export default function App() {
     async (position) => {
       try {
         const node = await api.createNode({
-          title: '新任务组',
+          title: isEnglishNow() ? 'New Task Group' : '新任务组',
           x: Math.round(position?.x ?? 160),
           y: Math.round(position?.y ?? 140),
         });
@@ -809,7 +868,10 @@ export default function App() {
           setActiveConvId(null);
           setDockOpen(false);
         }
-        notify(`已删除对话「${conv.title}」`, 'ok');
+        notify(
+          isEnglishNow() ? `Chat “${conv.title}” deleted` : `已删除对话「${conv.title}」`,
+          'ok'
+        );
       } catch (error) {
         notify(error.message);
       }
@@ -959,7 +1021,7 @@ export default function App() {
           setActiveConvId(null);
           setDockOpen(false);
         }
-        notify('已删除任务组', 'ok');
+        notify(isEnglishNow() ? 'Task group deleted' : '已删除任务组', 'ok');
       } catch (error) {
         notify(error.message);
       }
@@ -984,7 +1046,10 @@ export default function App() {
         const node = await api.duplicateNode(nodeId);
         setSelectedNodeId(node.id);
         setInspectorOpen(true);
-        notify(`已复制任务组「${node.title}」`, 'ok');
+        notify(
+          isEnglishNow() ? `Task group “${node.title}” copied` : `已复制任务组「${node.title}」`,
+          'ok'
+        );
       } catch (error) {
         notify(error.message);
       }
@@ -995,7 +1060,11 @@ export default function App() {
   const copyNode = useCallback(async () => {
     const node = state?.nodes?.find((item) => item.id === selectedNodeId);
     if (!node) {
-      notify(`先点选一个任务组，再按 ${MOD_KEY}C`);
+      notify(
+        isEnglishNow()
+          ? `Select a task group first, then press ${MOD_KEY}C`
+          : `先点选一个任务组，再按 ${MOD_KEY}C`
+      );
       return;
     }
     const payload = {
@@ -1011,9 +1080,17 @@ export default function App() {
     clipboardRef.current = payload;
     try {
       await navigator.clipboard.writeText(`DEVATLAS-NODE/1:${JSON.stringify(payload)}`);
-      notify(`已复制任务组「${node.title}」`, 'ok');
+      notify(
+        isEnglishNow() ? `Task group “${node.title}” copied` : `已复制任务组「${node.title}」`,
+        'ok'
+      );
     } catch {
-      notify('已复制到应用剪贴板（浏览器未授权系统剪贴板）', 'ok');
+      notify(
+        isEnglishNow()
+          ? 'Copied to the app clipboard (browser denied system clipboard access)'
+          : '已复制到应用剪贴板（浏览器未授权系统剪贴板）',
+        'ok'
+      );
     }
   }, [notify, selectedNodeId, state]);
 
@@ -1031,19 +1108,22 @@ export default function App() {
       } catch {}
     }
     if (!payload || !payload.title) {
-      notify('剪贴板里没有可粘贴的任务组');
+      notify(isEnglishNow() ? 'No task group to paste in the clipboard' : '剪贴板里没有可粘贴的任务组');
       return;
     }
     try {
       const node = await api.createNode({
         ...payload,
-        title: `${payload.title} 副本`,
+        title: isEnglishNow() ? `${payload.title} Copy` : `${payload.title} 副本`,
         x: (Number(payload.x) || 0) + 52,
         y: (Number(payload.y) || 0) + 52,
       });
       setSelectedNodeId(node.id);
       setInspectorOpen(true);
-      notify(`已粘贴任务组「${node.title}」`, 'ok');
+      notify(
+        isEnglishNow() ? `Task group “${node.title}” pasted` : `已粘贴任务组「${node.title}」`,
+        'ok'
+      );
     } catch (error) {
       notify(error.message);
     }
@@ -1053,7 +1133,7 @@ export default function App() {
     (mode, target = null) => {
       if (!hasAnyAiCli) {
         setCliSetupOpen(true);
-        notify('请先安装至少一个 AI CLI 工具再使用 AI 生成', 'info');
+        notify(tGlobal('topbar.aiCliRequired'), 'info');
         return;
       }
       setAiMode(mode);
@@ -1074,7 +1154,7 @@ export default function App() {
         });
         if (aiMode === 'task' && aiTarget) {
           await api.updateNode(aiTarget.id, { taskCard: result.taskCard });
-          notify('任务卡已由 AI 补全', 'ok');
+          notify(isEnglishNow() ? 'Task card completed by AI' : '任务卡已由 AI 补全', 'ok');
           setInspectorOpen(true);
         } else {
           const anchor = aiTarget || (state?.nodes || []).find((node) => node.id === selectedNodeId);
@@ -1089,7 +1169,12 @@ export default function App() {
           });
           setSelectedNodeId(node.id);
           setInspectorOpen(true);
-          notify(`AI 已生成任务组「${node.title}」`, 'ok');
+          notify(
+            isEnglishNow()
+              ? `AI generated task group “${node.title}”`
+              : `AI 已生成任务组「${node.title}」`,
+            'ok'
+          );
         }
         setAiOpen(false);
       } catch (error) {
@@ -1151,7 +1236,7 @@ export default function App() {
             ? await api.saveGlobalWorkdoc(content)
             : await api.saveWorkdoc(docNodeId, content);
         setDocData(result);
-        notify('工作文档已保存', 'ok');
+        notify(tGlobal('workdoc.savedToast'), 'ok');
       } catch (error) {
         notify(error.message);
       } finally {
@@ -1175,7 +1260,7 @@ export default function App() {
         const text = latest.content || '';
         if (text !== baseline && text.trim().startsWith('#') && !/DSML|invoke name/.test(text)) break;
       }
-      notify('工作文档已重新初始化', 'ok');
+      notify(tGlobal('workdoc.reinitDone'), 'ok');
     } catch (error) {
       notify(error.message);
     } finally {
@@ -1236,7 +1321,7 @@ export default function App() {
       if (!source || !target || source === target) return;
       try {
         await api.updateEdge(edgeId, source, target);
-        notify('连线已更新', 'ok');
+        notify(tGlobal('canvas.toast.edgeUpdated'), 'ok');
       } catch (error) {
         notify(error.message);
       }
@@ -1249,15 +1334,15 @@ export default function App() {
     async (sourceConvId, targetConvId) => {
       if (!sourceConvId || !targetConvId) return false;
       if (sourceConvId === targetConvId) {
-        notify('不能把流控连线连接到同一个对话', 'error');
+        notify(tGlobal('canvas.toast.flowSelf'), 'error');
         return false;
       }
       try {
         await api.addConvLink({ sourceConvId, targetConvId, kind: 'flow' });
-        notify('已建立 Chat A2A 电路流控连线，点击连线上的「▶激活」开始等待上游', 'ok');
+        notify(tGlobal('canvas.toast.flowCreated'), 'ok');
         return true;
       } catch (error) {
-        notify(error?.message || '建立 A2A 流控连线失败', 'error');
+        notify(error?.message || tGlobal('canvas.toast.flowCreateFailed'), 'error');
         return false;
       }
     },
@@ -1269,10 +1354,10 @@ export default function App() {
       if (!linkId) return false;
       try {
         await api.activateFlowLink(linkId);
-        notify('已激活 A2A 电路流控，等待上游完成后自动传输', 'ok');
+        notify(tGlobal('canvas.toast.flowActivated'), 'ok');
         return true;
       } catch (error) {
-        notify(error?.message || '激活流控失败', 'error');
+        notify(error?.message || tGlobal('canvas.toast.flowActivateFailed'), 'error');
         return false;
       }
     },
@@ -1284,10 +1369,10 @@ export default function App() {
       if (!linkId) return false;
       try {
         await api.deactivateFlowLink(linkId);
-        notify('已停用 A2A 流控连线', 'ok');
+        notify(tGlobal('canvas.toast.flowDeactivated'), 'ok');
         return true;
       } catch (error) {
-        notify(error?.message || '停用流控失败', 'error');
+        notify(error?.message || tGlobal('canvas.toast.flowDeactivateFailed'), 'error');
         return false;
       }
     },
@@ -1299,10 +1384,10 @@ export default function App() {
       if (!linkId) return false;
       try {
         await api.updateConvLink(linkId, patch);
-        notify('A2A 流控指令已保存', 'ok');
+        notify(tGlobal('canvas.toast.flowSaved'), 'ok');
         return true;
       } catch (error) {
-        notify(error?.message || '保存流控指令失败', 'error');
+        notify(error?.message || tGlobal('canvas.toast.flowSaveFailed'), 'error');
         return false;
       }
     },
@@ -1314,10 +1399,10 @@ export default function App() {
       if (!linkId) return false;
       try {
         await api.deleteConvLink(linkId);
-        notify('已删除 A2A 流控连线', 'ok');
+        notify(tGlobal('canvas.toast.flowDeleted'), 'ok');
         return true;
       } catch (error) {
-        notify(error?.message || '删除流控连线失败', 'error');
+        notify(error?.message || tGlobal('canvas.toast.flowDeleteFailed'), 'error');
         return false;
       }
     },
@@ -1339,7 +1424,7 @@ export default function App() {
     if (firstLive) {
       openConv(firstLive.node.id, firstLive.conv.id);
     } else {
-      notify('先点击一个对话，再打开终端');
+      notify(tGlobal('canvas.toast.openTerminalFirst'));
     }
   }, [activeConvId, dockOpen, notify, openConv, state]);
 
@@ -1349,16 +1434,16 @@ export default function App() {
         <div className="boot-logo">DA</div>
         {loadError ? (
           <>
-            <h1>无法连接 DevAtlas 服务</h1>
+            <h1>{t('topbar.connectingTitle')}</h1>
             <p>{loadError}</p>
             <button className="btn primary" onClick={refresh}>
-              重试
+              {t('topbar.retry')}
             </button>
             <code>npm run dev</code>
           </>
         ) : (
           <>
-            <h1>正在载入开发图谱…</h1>
+            <h1>{t('topbar.loadingTitle')}</h1>
             <div className="spinner" />
           </>
         )}
@@ -1384,7 +1469,7 @@ export default function App() {
           </div>
           <div className="brand-text">
             <strong>DevAtlas</strong>
-            <span>开发图谱 · AGENT ATLAS</span>
+            <span>{t('topbar.brandSubtitle')}</span>
           </div>
         </div>
 
@@ -1398,7 +1483,7 @@ export default function App() {
 
         <div className={`conn ${connected ? 'on' : 'off'}`}>
           <i />
-          {connected ? '本地服务已连接' : '服务连接中断'}
+          {connected ? t('topbar.connected') : t('topbar.disconnected')}
         </div>
 
         <div className={`claude-chip ${claude?.found ? 'ok' : 'bad'}`} title={claude?.cli || claude?.hint}>
@@ -1407,27 +1492,39 @@ export default function App() {
         </div>
 
         <div className="top-actions">
-          <button className="btn tiny" onClick={() => openWorkdoc(null, 'global')} title="项目级工作文档，所有任务组共享">
-            ▤ 全局文档
+          <button className="btn tiny" onClick={() => openWorkdoc(null, 'global')} title={t('topbar.globalWorkdocTip')}>
+            {t('topbar.globalWorkdoc')}
           </button>
-          <button className="btn tiny ai-btn" onClick={() => openAI('group')} title="用 Claude Code 生成一个任务组">
-            ✦ AI 生成
+          <button className="btn tiny ai-btn" onClick={() => openAI('group')} title={t('topbar.aiGenerateTip')}>
+            {t('topbar.aiGenerate')}
           </button>
           <button className="btn tiny" onClick={() => addNode({ x: 180, y: 160 })}>
-            + 任务组
+            {t('topbar.addGroup')}
           </button>
           <button className={`btn tiny terminal-toggle ${dockOpen ? 'active' : ''}`} onClick={toggleDock}>
-            终端
+            {t('topbar.terminal')}
             {runningCount > 0 && <span className="run-badge">{runningCount}</span>}
           </button>
           <button
             className={`icon-btn ${inspectorOpen ? 'active' : ''}`}
-            title="详情面板"
+            title={t('topbar.inspector')}
             onClick={() => setInspectorOpen((value) => !value)}
           >
             ◧
           </button>
-          <button className="icon-btn" title="设置" onClick={() => setSettingsOpen(true)}>
+          <button
+            type="button"
+            className={`lang-toggle ${isEn ? 'is-en' : 'is-zh'}`}
+            data-testid="lang-toggle"
+            aria-label={t('topbar.languageToggle')}
+            title={t('topbar.languageToggle')}
+            onClick={toggleLang}
+          >
+            <span className={`lang-opt ${isEn ? '' : 'is-active'}`}>中</span>
+            <span className="lang-divider" aria-hidden="true">/</span>
+            <span className={`lang-opt ${isEn ? 'is-active' : ''}`}>EN</span>
+          </button>
+          <button className="icon-btn" title={t('topbar.settings')} onClick={() => setSettingsOpen(true)}>
             ⚙
           </button>
         </div>
@@ -1471,6 +1568,8 @@ export default function App() {
               onUpdateFlowLink={updateFlowLink}
               onDeleteFlowLink={deleteFlowLink}
               onOpenWorkdoc={(nodeId) => openWorkdoc(nodeId, 'task')}
+              onOpenGlobalWorkdoc={() => openWorkdoc(null, 'global')}
+              onAIGenerate={() => openAI('group')}
               notifications={notifications}
               notifOpen={notifOpen}
               onToggleNotifOpen={toggleNotifOpen}
@@ -1537,11 +1636,11 @@ export default function App() {
         ) : (
           <button
             className="roadmap-launcher"
-            title="展开底部执行历史甘特图 Roadmap（默认 1/3 高度，可拖拽至全屏）"
+            title={t('roadmap.launcherTip')}
             onClick={showRoadmap}
           >
             <span className="roadmap-launcher-mark">▤</span>
-            <span>执行历史 Roadmap</span>
+            <span>{t('roadmap.launcher')}</span>
             {timelineActiveCount > 0 && <i className="roadmap-launcher-dot" />}
             {timelineRuns.length > 0 && (
               <span className="roadmap-launcher-count">{timelineRuns.length}</span>
@@ -1581,8 +1680,8 @@ export default function App() {
       {!dockOpen && runningCount > 0 && (
         <button className="terminal-tray" onClick={toggleDock}>
           <span className="pulse" />
-          {runningCount} 个 Claude Code 终端在后台运行
-          <span>点此展开</span>
+          {t('topbar.trayRunning', { count: runningCount })}
+          <span>{t('topbar.trayExpand')}</span>
         </button>
       )}
 
@@ -1603,7 +1702,12 @@ export default function App() {
         onUseBash={() => {
           selectCli('shell');
           setCliSetupOpen(false);
-          notify('已切换为 Bash 终端，可直接开终端使用或安装 CLI', 'ok');
+          notify(
+            isEnglishNow()
+              ? 'Switched to the Bash terminal — open it to use or install a CLI'
+              : '已切换为 Bash 终端，可直接开终端使用或安装 CLI',
+            'ok'
+          );
         }}
         onClose={() => setCliSetupOpen(false)}
       />
@@ -1639,8 +1743,10 @@ export default function App() {
           <div className="modal context-modal" onMouseDown={(event) => event.stopPropagation()}>
             <header className="modal-head">
               <div>
-                <span className="modal-kicker">CONTEXT · 注入到 Claude Code</span>
-                <h2>本次会话的上下文</h2>
+                <span className="modal-kicker">
+                  {isEn ? 'CONTEXT · injected into Claude Code' : 'CONTEXT · 注入到 Claude Code'}
+                </span>
+                <h2>{t('inspector.previewTitle')}</h2>
               </div>
               <button className="icon-btn" onClick={() => setContextText('')}>
                 ✕
@@ -1648,8 +1754,17 @@ export default function App() {
             </header>
             <div className="modal-body">
               <p className="modal-note">
-                每次启动终端都会通过 <code>--append-system-prompt</code> 注入这份内容，同时保存到
-                <code>data/context/&lt;对话 id&gt;.md</code>。
+                {isEn ? (
+                  <>
+                    Every terminal launch injects this content via <code>--append-system-prompt</code> and
+                    also saves it to <code>data/context/&lt;chat id&gt;.md</code>.
+                  </>
+                ) : (
+                  <>
+                    每次启动终端都会通过 <code>--append-system-prompt</code> 注入这份内容，同时保存到
+                    <code>data/context/&lt;对话 id&gt;.md</code>。
+                  </>
+                )}
               </p>
               <pre className="context-pre">{contextText}</pre>
             </div>
@@ -1659,16 +1774,16 @@ export default function App() {
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(contextText);
-                    notify('上下文已复制', 'ok');
+                    notify(isEnglishNow() ? 'Context copied' : '上下文已复制', 'ok');
                   } catch {
-                    notify('浏览器未授权剪贴板');
+                    notify(isEnglishNow() ? 'Clipboard permission denied by the browser' : '浏览器未授权剪贴板');
                   }
                 }}
               >
-                复制
+                {t('common.copy')}
               </button>
               <button className="btn primary" onClick={() => setContextText('')}>
-                关闭
+                {t('common.close')}
               </button>
             </footer>
           </div>

@@ -14,6 +14,7 @@ import {
   useReactFlow,
 } from '@xyflow/react';
 import { api, CLI_OPTIONS, cliMeta, cliOptionLabel, isValidCliType } from './api.js';
+import { useI18n } from './i18n.js';
 import { isLive } from './status.js';
 import ConvTerminalNode from './ConvTerminalNode.jsx';
 import ContextLinkEdge, { resolveLinkFlowState } from './ContextLinkEdge.jsx';
@@ -109,6 +110,7 @@ function MultiConvWorkspaceInner({
   onCreateConv,
   onDeliverLinks,
 }) {
+  const { t, isEn } = useI18n();
   const { screenToFlowPosition, fitView, getNodes } = useReactFlow();
   const [nodes, setNodes, onNodesChange] = useNodesState([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState([]);
@@ -229,10 +231,10 @@ function MultiConvWorkspaceInner({
         if (typeof api.saveMultiCanvas !== 'function') return;
         await api.saveMultiCanvas(workspaceId, patch);
       } catch (error) {
-        onNotify?.(error?.message || '保存复杂画布布局失败', 'error');
+        onNotify?.(error?.message || t('multiconv.layoutFailed'), 'error');
       }
     },
-    [onNotify, workspaceId]
+    [onNotify, t, workspaceId]
   );
 
   const boxOf = useCallback(
@@ -252,13 +254,13 @@ function MultiConvWorkspaceInner({
   );
 
   const createConvAt = useCallback(
-    async (nodeId, flow, title = '新对话', cliType = activeCli) => {
+    async (nodeId, flow, title = t('multiconv.newChat'), cliType = activeCli) => {
       if (!nodeId) {
-        onNotify?.('先在主图谱中选中一个任务组，再创建对话', 'error');
+        onNotify?.(t('multiconv.noConv'), 'error');
         return null;
       }
       if (typeof onCreateConv !== 'function') {
-        onNotify?.('创建对话接口尚未接入', 'error');
+        onNotify?.(t('multiconv.createApiMissing'), 'error');
         return null;
       }
       try {
@@ -268,7 +270,7 @@ function MultiConvWorkspaceInner({
           cliType: chosenCli,
           ...(workspaceId ? { parentConvId: workspaceId } : {}),
         });
-        if (!conv?.id) throw new Error('创建对话失败');
+        if (!conv?.id) throw new Error(t('multiconv.createFailed'));
         const box = {
           x: Math.round(flow?.x ?? 80),
           y: Math.round(flow?.y ?? 80),
@@ -285,11 +287,11 @@ function MultiConvWorkspaceInner({
         await patchCanvas({ [conv.id]: box });
         return conv;
       } catch (error) {
-        onNotify?.(error?.message || '创建对话失败', 'error');
+        onNotify?.(error?.message || t('multiconv.createFailed'), 'error');
         return null;
       }
     },
-    [activeCli, onCreateConv, onNotify, patchCanvas, workspaceId]
+    [activeCli, onCreateConv, onNotify, patchCanvas, t, workspaceId]
   );
 
   // 计算派生落点：放在源节点右侧；若已被其他节点占用则自动向下顺延，
@@ -331,7 +333,7 @@ function MultiConvWorkspaceInner({
     async (sourceConvId, nodeId, anchorBox) => {
       if (!sourceConvId) return;
       if (derivingRef.current.has(sourceConvId)) {
-        onNotify?.('正在派生新的子对话，请稍候…', 'info');
+        onNotify?.(t('multiconv.deriveWorking'), 'info');
         return;
       }
       derivingRef.current.add(sourceConvId);
@@ -344,12 +346,12 @@ function MultiConvWorkspaceInner({
         const conv = await createConvAt(
           nodeId,
           targetBox,
-          '衍生对话',
+          isEn ? 'Derived Chat' : '衍生对话',
           isValidCliType(sourceCli) ? sourceCli : activeCli
         );
         if (!conv) return;
         try {
-          if (typeof api.addConvLink !== 'function') throw new Error('连线接口尚未就绪');
+          if (typeof api.addConvLink !== 'function') throw new Error(t('multiconv.linkApiMissing'));
           // 立即落盘连线，让新节点与 A → B 草稿连线同帧渲染出来。
           await api.addConvLink({
             sourceConvId,
@@ -357,9 +359,14 @@ function MultiConvWorkspaceInner({
             direction: 'forward',
             workspaceId,
           });
-          onNotify?.('已派生新对话并创建草稿连线', 'ok');
+          onNotify?.(t('multiconv.deriveDone'), 'ok');
         } catch (error) {
-          onNotify?.(`子对话已创建，但连线失败：${error?.message || '未知错误'}`, 'error');
+          onNotify?.(
+            t('multiconv.linkFailedAfterCreate', {
+              error: error?.message || (isEn ? 'Unknown error' : '未知错误'),
+            }),
+            'error'
+          );
         }
       } finally {
         derivingRef.current.delete(sourceConvId);
@@ -371,20 +378,20 @@ function MultiConvWorkspaceInner({
         });
       }
     },
-    [activeCli, boxOf, convIndex, createConvAt, findFreeDerivePosition, onNotify, workspaceId]
+    [activeCli, boxOf, convIndex, createConvAt, findFreeDerivePosition, isEn, onNotify, t, workspaceId]
   );
 
   const runAction = useCallback(
     async (convId, action) => {
       if (typeof action !== 'function') {
-        onNotify?.('该终端操作尚未接入', 'error');
+        onNotify?.(t('multiconv.terminalApiMissing'), 'error');
         return;
       }
       setPending((previous) => new Set(previous).add(convId));
       try {
         await action(convId);
       } catch (error) {
-        onNotify?.(error?.message || '终端操作失败', 'error');
+        onNotify?.(error?.message || t('multiconv.terminalFailed'), 'error');
       } finally {
         setPending((previous) => {
           const next = new Set(previous);
@@ -393,7 +400,7 @@ function MultiConvWorkspaceInner({
         });
       }
     },
-    [onNotify]
+    [onNotify, t]
   );
 
   const handleSync = useCallback(
@@ -404,12 +411,12 @@ function MultiConvWorkspaceInner({
       if (typeof api.deliverConvLinks === 'function') {
         return runAction(convId, async (id) => {
           await api.deliverConvLinks(id);
-          onNotify?.('已投递上游上下文，等待 Claude 回复后固化连线', 'ok');
+          onNotify?.(t('multiconv.delivered'), 'ok');
         });
       }
       return runAction(convId, null);
     },
-    [onDeliverLinks, onNotify, runAction]
+    [onDeliverLinks, onNotify, runAction, t]
   );
 
   const handleRemove = useCallback(
@@ -421,9 +428,9 @@ function MultiConvWorkspaceInner({
       });
       overridesRef.current.delete(convId);
       await patchCanvas({ [convId]: null });
-      onNotify?.('已从复杂画布移除（对话本身保留）', 'ok');
+      onNotify?.(t('multiconv.removedFromCanvas'), 'ok');
     },
-    [onNotify, patchCanvas]
+    [onNotify, patchCanvas, t]
   );
 
   const handleResize = useCallback(
@@ -447,20 +454,22 @@ function MultiConvWorkspaceInner({
       const current = (state?.convLinks || EMPTY_LINKS).find((link) => link.id === linkId);
       if (current && (current.status === 'locked' || current.status === 'delivering')) {
         onNotify?.(
-          current.status === 'locked' ? '连线已固化，不可删除' : '连线正在同步中，不可删除',
+          current.status === 'locked'
+            ? t('multiconv.linkLockedDelete')
+            : t('multiconv.linkSyncingDelete'),
           'error'
         );
         return;
       }
       try {
-        if (typeof api.deleteConvLink !== 'function') throw new Error('连线接口尚未就绪');
+        if (typeof api.deleteConvLink !== 'function') throw new Error(t('multiconv.linkApiMissing'));
         await api.deleteConvLink(linkId);
-        onNotify?.('已删除草稿连线', 'ok');
+        onNotify?.(t('multiconv.linkDraftDeleted'), 'ok');
       } catch (error) {
-        onNotify?.(error?.message || '删除连线失败', 'error');
+        onNotify?.(error?.message || t('multiconv.linkDeleteFailed'), 'error');
       }
     },
-    [onNotify, state?.convLinks]
+    [onNotify, state?.convLinks, t]
   );
 
   const openLinkEditor = useCallback(
@@ -480,27 +489,27 @@ function MultiConvWorkspaceInner({
   const handleActivateFlow = useCallback(
     async (linkId) => {
       try {
-        if (typeof api.activateFlowLink !== 'function') throw new Error('流控接口尚未就绪');
+        if (typeof api.activateFlowLink !== 'function') throw new Error(t('multiconv.flowApiMissing'));
         await api.activateFlowLink(linkId);
-        onNotify?.('已激活集成电路流控，等待上游完成后自动传输', 'ok');
+        onNotify?.(t('multiconv.flowActivated'), 'ok');
       } catch (error) {
-        onNotify?.(error?.message || '激活流控失败', 'error');
+        onNotify?.(error?.message || t('multiconv.flowActivateFailed'), 'error');
       }
     },
-    [onNotify]
+    [onNotify, t]
   );
 
   const handleDeactivateFlow = useCallback(
     async (linkId) => {
       try {
-        if (typeof api.deactivateFlowLink !== 'function') throw new Error('流控接口尚未就绪');
+        if (typeof api.deactivateFlowLink !== 'function') throw new Error(t('multiconv.flowApiMissing'));
         await api.deactivateFlowLink(linkId);
-        onNotify?.('已停用流控连线', 'ok');
+        onNotify?.(t('multiconv.flowDeactivated'), 'ok');
       } catch (error) {
-        onNotify?.(error?.message || '停用流控失败', 'error');
+        onNotify?.(error?.message || t('multiconv.flowDeactivateFailed'), 'error');
       }
     },
-    [onNotify]
+    [onNotify, t]
   );
 
   const handleToggleLinkKind = useCallback(
@@ -509,7 +518,9 @@ function MultiConvWorkspaceInner({
       if (link.kind === nextKind) return;
       if (link.status === 'locked' || link.status === 'delivering') {
         onNotify?.(
-          link.status === 'locked' ? '连线已固化，不能切换类型' : '连线正在同步中，不能切换类型',
+          link.status === 'locked'
+            ? t('multiconv.linkLockedSwitch')
+            : t('multiconv.linkSyncingSwitch'),
           'error'
         );
         return;
@@ -519,64 +530,69 @@ function MultiConvWorkspaceInner({
         if (state !== 'idle') {
           onNotify?.(
             state === 'completed' || state === 'blocked'
-              ? '这条流控连线已终态，不能切换类型'
-              : '流控连线已激活或正在传输，请先停用再切换类型',
+              ? t('multiconv.linkTerminalSwitch')
+              : t('multiconv.flowBusySwitch'),
             'error'
           );
           return;
         }
       }
       try {
-        if (typeof api.updateConvLink !== 'function') throw new Error('连线接口尚未就绪');
+        if (typeof api.updateConvLink !== 'function') throw new Error(t('multiconv.linkApiMissing'));
         await api.updateConvLink(link.id, { kind: nextKind });
         // 弹窗若正编辑同一条连线，同步切换弹窗内的类型文案。
         setEditingLink((previous) =>
           previous && previous.id === link.id ? { ...previous, kind: nextKind } : previous
         );
         onNotify?.(
-          nextKind === 'flow' ? '已切换为集成电路流控连线' : '已切换为上下文超链接',
+          nextKind === 'flow'
+            ? t('multiconv.switchedToFlow')
+            : t('multiconv.switchedToContext'),
           'ok'
         );
       } catch (error) {
-        onNotify?.(error?.message || '切换连线类型失败', 'error');
+        onNotify?.(error?.message || t('multiconv.switchFailed'), 'error');
       }
     },
-    [flowState, onNotify]
+    [flowState, onNotify, t]
   );
 
   const handleResumeFlowQueue = useCallback(
     async (convId) => {
       if (!convId) return;
       try {
-        if (typeof api.resumeFlowTarget !== 'function') throw new Error('流控接口尚未就绪');
+        if (typeof api.resumeFlowTarget !== 'function') throw new Error(t('multiconv.flowApiMissing'));
         await api.resumeFlowTarget(convId);
-        onNotify?.('已继续处理 A2A 队列的下一条', 'ok');
+        onNotify?.(t('multiconv.queueResumed'), 'ok');
       } catch (error) {
-        onNotify?.(error?.message || '恢复 A2A 队列失败', 'error');
+        onNotify?.(error?.message || t('multiconv.queueResumeFailed'), 'error');
       }
     },
-    [onNotify]
+    [onNotify, t]
   );
 
   const saveLinkPrompt = useCallback(async () => {
     if (!editingLink) return;
     setSavingLink(true);
     try {
-      if (typeof api.updateConvLink !== 'function') throw new Error('连线接口尚未就绪');
+      if (typeof api.updateConvLink !== 'function') throw new Error(t('multiconv.linkApiMissing'));
       await api.updateConvLink(editingLink.id, { prompt: editText });
       const isFlow = editingLink.kind === 'flow';
       setEditingLink(null);
       setEditText('');
-      onNotify?.(isFlow ? 'A2A 流控指令已保存' : '交接待办提示词已保存', 'ok');
+      onNotify?.(isFlow ? t('multiconv.flowSaved') : t('multiconv.handoffSaved'), 'ok');
     } catch (error) {
       onNotify?.(
-        error?.message || (editingLink.kind === 'flow' ? '保存流控指令失败' : '保存交接提示词失败'),
+        error?.message ||
+          (editingLink.kind === 'flow'
+            ? t('multiconv.flowSaveFailed')
+            : t('multiconv.handoffSaveFailed')),
         'error'
       );
     } finally {
       setSavingLink(false);
     }
-  }, [editText, editingLink, onNotify]);
+  }, [editText, editingLink, onNotify, t]);
 
   const buildNodeData = useCallback(
     (conv, node) => {
@@ -784,11 +800,11 @@ function MultiConvWorkspaceInner({
     async (connection) => {
       if (!connection?.source || !connection?.target) return;
       if (connection.source === connection.target) {
-        onNotify?.('不能把对话连接到自身', 'error');
+        onNotify?.(t('multiconv.linkSelf'), 'error');
         return;
       }
       try {
-        if (typeof api.addConvLink !== 'function') throw new Error('连线接口尚未就绪');
+        if (typeof api.addConvLink !== 'function') throw new Error(t('multiconv.linkApiMissing'));
         await api.addConvLink({
           sourceConvId: connection.source,
           targetConvId: connection.target,
@@ -796,16 +812,14 @@ function MultiConvWorkspaceInner({
           kind: linkMode,
         });
         onNotify?.(
-          linkMode === 'flow'
-            ? '已创建集成电路流控连线（未激活）'
-            : '已创建上下文超链接（草稿）',
+          linkMode === 'flow' ? t('multiconv.flowCreated') : t('multiconv.linkCreated'),
           'ok'
         );
       } catch (error) {
-        onNotify?.(error?.message || '创建连线失败', 'error');
+        onNotify?.(error?.message || t('multiconv.linkCreateFailed'), 'error');
       }
     },
-    [linkMode, onNotify, workspaceId]
+    [linkMode, onNotify, t, workspaceId]
   );
 
   const handleNodeDragStop = useCallback(
@@ -837,7 +851,7 @@ function MultiConvWorkspaceInner({
       return next;
     });
     await patchCanvas({ [conv.id]: box });
-    onNotify?.(`已把「${conv.title}」引入复杂画布`, 'ok');
+    onNotify?.(t('multiconv.attached', { title: conv.title }), 'ok');
   };
 
   const handleArrange = () => {
@@ -868,13 +882,13 @@ function MultiConvWorkspaceInner({
   const handleCreateMenu = () => {
     const flow = menu?.flow || { x: 120, y: 120 };
     setMenu(null);
-    createConvAt(targetNodeId, flow, '新对话', activeCli);
+    createConvAt(targetNodeId, flow, t('multiconv.newChat'), activeCli);
   };
 
   const handleDeriveMenu = () => {
     setMenu(null);
     if (!activeConvId) {
-      onNotify?.('先打开一个对话，才能从它派生', 'error');
+      onNotify?.(t('multiconv.noActiveConv'), 'error');
       return;
     }
     deriveFrom(activeConvId, targetNodeId, boxOf(activeConvId));
@@ -955,59 +969,63 @@ function MultiConvWorkspaceInner({
           <Controls showInteractive={false} position="bottom-left" />
           <Panel position="top-left" className="mcw-hud">
             <span className="mcw-hud-kicker">MULTI CONVERSATION</span>
-            <strong className="mcw-hud-title">复杂模式画布</strong>
+            <strong className="mcw-hud-title">
+              {isEn ? 'Multi-Conv Workspace' : '复杂模式画布'}
+            </strong>
             {/* 新连线语义切换：默认集成电路流控，一键切为上下文超链接。 */}
-            <div className="mcw-mode-switch" role="tablist" aria-label="新连线类型">
+            <div className="mcw-mode-switch" role="tablist" aria-label={t('multiconv.menu.newLinkType')}>
               <button
                 type="button"
                 role="tab"
                 aria-selected={linkMode === 'flow'}
                 className={`mcw-mode-btn mcw-mode-btn--flow ${linkMode === 'flow' ? 'is-active' : ''}`}
-                title="新连线使用集成电路流控：90° 直角实线 + 激活后管道光点"
+                title={t('multiconv.cursor.flow')}
                 onClick={() => setLinkMode('flow')}
               >
-                ⏣ 集成电路流控
+                {isEn ? '⏣ IC Flow Control' : '⏣ 集成电路流控'}
               </button>
               <button
                 type="button"
                 role="tab"
                 aria-selected={linkMode === 'context'}
                 className={`mcw-mode-btn mcw-mode-btn--context ${linkMode === 'context' ? 'is-active' : ''}`}
-                title="新连线使用上下文超链接：粗虚线 + 大箭头"
+                title={t('multiconv.cursor.context')}
                 onClick={() => setLinkMode('context')}
               >
-                🔗 上下文超链接
+                {isEn ? '🔗 Context Hyperlink' : '🔗 上下文超链接'}
               </button>
             </div>
             <span className="mcw-hud-stats">
               <span className="mcw-chip">
                 <i style={{ background: '#6fcf97' }} />
-                {liveCount} 运行
+                {isEn ? `${liveCount} running` : `${liveCount} 运行`}
               </span>
               <span className="mcw-chip mcw-chip--flow">
                 <i style={{ background: '#22d3ee' }} />
-                {linkStats.flowActive} 流控激活
+                {isEn ? `${linkStats.flowActive} flow armed` : `${linkStats.flowActive} 流控激活`}
               </span>
               <span className="mcw-chip mcw-chip--flow">
                 <i style={{ background: '#f5b841' }} />
-                {linkStats.flowQueued} 队列
+                {isEn ? `${linkStats.flowQueued} queued` : `${linkStats.flowQueued} 队列`}
               </span>
               <span className="mcw-chip mcw-chip--flow">
                 <i style={{ background: '#34d399' }} />
-                {linkStats.flowCompleted} A2A 完成
+                {isEn ? `${linkStats.flowCompleted} A2A done` : `${linkStats.flowCompleted} A2A 完成`}
               </span>
               <span className="mcw-chip">
                 <i style={{ background: '#e8b45f' }} />
-                {linkStats.draft} 草稿
+                {isEn ? `${linkStats.draft} draft` : `${linkStats.draft} 草稿`}
               </span>
               <span className="mcw-chip">
                 <i style={{ background: '#6fcf97' }} />
-                {linkStats.locked} 已同步
+                {isEn ? `${linkStats.locked} synced` : `${linkStats.locked} 已同步`}
               </span>
             </span>
           </Panel>
           <Panel position="bottom-center" className="mcw-hint-panel">
-            右键画布：新建 CC · 派生连线 · 引入已有 · 自动排列
+            {isEn
+              ? 'Right-click canvas: New Chat · Derive · Attach · Auto Layout'
+              : '右键画布：新建 CC · 派生连线 · 引入已有 · 自动排列'}
           </Panel>
         </ReactFlow>
       </div>
@@ -1016,8 +1034,12 @@ function MultiConvWorkspaceInner({
         <div className="mcw-empty" aria-hidden="true">
           <div className="mcw-empty-card">
             <span className="mcw-empty-glyph">◈</span>
-            <h3>复杂模式画布</h3>
-            <p>右键画布空白处，新建 CC 对话、从当前对话派生，或把已有对话引入画布。</p>
+            <h3>{isEn ? 'Multi-Conv Workspace' : '复杂模式画布'}</h3>
+            <p>
+              {isEn
+                ? 'Right-click the empty canvas to create a new chat, derive from the current chat, or attach an existing chat.'
+                : '右键画布空白处，新建 CC 对话、从当前对话派生，或把已有对话引入画布。'}
+            </p>
           </div>
         </div>
       )}
@@ -1034,10 +1056,14 @@ function MultiConvWorkspaceInner({
         >
           {menu.mode === 'introduce' ? (
             <>
-              <div className="mcw-menu-head">引入已有对话到画布</div>
+              <div className="mcw-menu-head">
+                {isEn ? 'Attach Existing Chat to Canvas' : '引入已有对话到画布'}
+              </div>
               <div className="mcw-menu-scroll">
                 {introduceGroups.length === 0 && (
-                  <div className="mcw-menu-empty">所有对话都已经在画布上了</div>
+                  <div className="mcw-menu-empty">
+                    {isEn ? 'All chats are already on the canvas' : '所有对话都已经在画布上了'}
+                  </div>
                 )}
                 {introduceGroups.map((group) => (
                   <div key={group.node.id} className="mcw-menu-group">
@@ -1065,19 +1091,21 @@ function MultiConvWorkspaceInner({
                 className="mcw-menu-item"
                 onClick={() => setMenu({ ...menu, mode: 'root' })}
               >
-                ← 返回
+                {isEn ? '← Back' : '← 返回'}
               </button>
             </>
           ) : (
             <>
-              <div className="mcw-menu-head">复杂模式画布</div>
+              <div className="mcw-menu-head">
+                {isEn ? 'Multi-Conv Workspace' : '复杂模式画布'}
+              </div>
               <div className="mcw-menu-cli">
                 <span className="mcw-menu-cli-label">CLI</span>
                 <select
                   className="mcw-cli-select"
                   value={activeCli}
-                  title="选择新建对话使用的 CLI"
-                  aria-label="选择新建对话使用的 CLI"
+                  title={t('multiconv.cliSelect')}
+                  aria-label={t('multiconv.cliSelect')}
                   onMouseDown={(event) => event.stopPropagation()}
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={(event) => event.stopPropagation()}
@@ -1091,23 +1119,32 @@ function MultiConvWorkspaceInner({
                 </select>
               </div>
               <button type="button" className="mcw-menu-item" onClick={handleCreateMenu}>
-                <span className="mcw-menu-icon">＋</span> 在此处新建 {cliMeta(activeCli).short} 对话
+                <span className="mcw-menu-icon">＋</span>{' '}
+                {isEn
+                  ? `New ${cliMeta(activeCli).short} chat here`
+                  : `在此处新建 ${cliMeta(activeCli).short} 对话`}
               </button>
               <button
                 type="button"
                 className="mcw-menu-item"
                 onClick={handleDeriveMenu}
                 disabled={!activeConvId}
-                title={activeConvId ? '在当前对话右侧派生子对话并连线' : '先打开一个对话'}
+                title={
+                  activeConvId
+                    ? t('multiconv.menu.deriveTip')
+                    : t('multiconv.noActiveConvShort')
+                }
               >
-                <span className="mcw-menu-icon">↳</span> 从当前对话派生子对话并连线
+                <span className="mcw-menu-icon">↳</span>{' '}
+                {isEn ? 'Derive a child chat and link it' : '从当前对话派生子对话并连线'}
               </button>
               <button
                 type="button"
                 className="mcw-menu-item"
                 onClick={() => setMenu({ ...menu, mode: 'introduce' })}
               >
-                <span className="mcw-menu-icon">◈</span> 引入已有对话到画布
+                <span className="mcw-menu-icon">◈</span>{' '}
+                {isEn ? 'Attach Existing Chat' : '引入已有对话到画布'}
               </button>
               <div className="mcw-menu-sep" />
               <button
@@ -1116,10 +1153,13 @@ function MultiConvWorkspaceInner({
                 onClick={handleArrange}
                 disabled={visibleConvs.length === 0}
               >
-                <span className="mcw-menu-icon">⊞</span> 自动整齐排列
+                <span className="mcw-menu-icon">⊞</span>{' '}
+                {isEn ? 'Auto Layout' : '自动整齐排列'}
               </button>
               <div className="mcw-menu-hint">
-                从卡片任意一侧圆点拖到另一个卡片即可连线（双向） · 草稿连线可按 ✦ 编辑提示词
+                {isEn
+                  ? 'Drag from any edge dot of a card to another card to link (bidirectional) · Press ✦ on a draft link to edit its prompt'
+                  : '从卡片任意一侧圆点拖到另一个卡片即可连线（双向） · 草稿连线可按 ✦ 编辑提示词'}
               </div>
             </>
           )}
@@ -1137,21 +1177,25 @@ function MultiConvWorkspaceInner({
             className="mcw-modal"
             onMouseDown={(event) => event.stopPropagation()}
             role="dialog"
-            aria-label={editingIsFlow ? '配置 A2A 流控指令' : '编辑交接提示词'}
+            aria-label={
+              editingIsFlow ? t('multiconv.edge.flowTitle') : t('multiconv.edge.linkTitle')
+            }
           >
             <header className="mcw-modal-head">
               <div>
                 <span
                   className={`mcw-modal-kicker ${editingIsFlow ? 'mcw-modal-kicker--flow' : ''}`}
                 >
-                  {editingIsFlow ? 'A2A FLOW CONTROL · 集成电路流控' : 'CONTEXT LINK · 草稿'}
+                  {editingIsFlow ? t('multiconv.edge.flow') : t('multiconv.edge.context')}
                 </span>
-                <h3>{editingIsFlow ? '配置 A2A 流控指令' : '编辑交接提示词'}</h3>
+                <h3>
+                  {editingIsFlow ? t('multiconv.edge.flowTitle') : t('multiconv.edge.linkTitle')}
+                </h3>
               </div>
               <button
                 type="button"
                 className="mcw-modal-close"
-                aria-label="关闭"
+                aria-label={t('common.close')}
                 disabled={savingLink}
                 onClick={() => setEditingLink(null)}
               >
@@ -1161,23 +1205,23 @@ function MultiConvWorkspaceInner({
 
             <div className="mcw-modal-body">
               <div className="mcw-modal-route">
-                <span>{editingSource || '上游对话'}</span>
+                <span>{editingSource || t('multiconv.edge.upstream')}</span>
                 <i>→</i>
-                <span>{editingTarget || '下游对话'}</span>
+                <span>{editingTarget || t('multiconv.edge.downstream')}</span>
               </div>
 
               {/* 连线类型切换（仅在可编辑时展示）。 */}
-              <div className="mcw-modal-kinds" role="tablist" aria-label="连线类型">
+              <div className="mcw-modal-kinds" role="tablist" aria-label={t('multiconv.edge.type')}>
                 <button
                   type="button"
                   role="tab"
                   aria-selected={editingIsFlow}
                   className={`mcw-modal-kind ${editingIsFlow ? 'is-active' : ''}`}
                   disabled={savingLink}
-                  title="切换为集成电路流控连线"
+                  title={t('multiconv.edge.switchFlow')}
                   onClick={() => handleToggleLinkKind(editingLink, 'flow')}
                 >
-                  ⏣ 流控
+                  {isEn ? '⏣ Flow' : '⏣ 流控'}
                 </button>
                 <button
                   type="button"
@@ -1185,17 +1229,17 @@ function MultiConvWorkspaceInner({
                   aria-selected={!editingIsFlow}
                   className={`mcw-modal-kind mcw-modal-kind--context ${!editingIsFlow ? 'is-active' : ''}`}
                   disabled={savingLink}
-                  title="切换为上下文超链接"
+                  title={t('multiconv.edge.switchContext')}
                   onClick={() => handleToggleLinkKind(editingLink, 'context')}
                 >
-                  🔗 上下文
+                  {isEn ? '🔗 Context' : '🔗 上下文'}
                 </button>
               </div>
 
               <p className="mcw-modal-note">
                 {editingIsFlow
-                  ? '填写后，上游完成时下游将按此指令自动执行；留空则启用 Hook 只读保护，下游思考后必须向人类提问（每条连线最多通信 1 次）。'
-                  : '同步时会把上游上下文与这段提示词一起发送给下游 Claude；连线固化后不可再修改。'}
+                  ? t('multiconv.edge.flowNote')
+                  : t('multiconv.edge.contextNote')}
               </p>
               <textarea
                 className="mcw-modal-textarea"
@@ -1204,8 +1248,8 @@ function MultiConvWorkspaceInner({
                 spellCheck={false}
                 placeholder={
                   editingIsFlow
-                    ? '例如：读取上游在工作目录产出的修复代码并补充边界单元测试（留空则向人类提问）'
-                    : '留空则使用默认交接提示词（例如：请基于上游结论继续实现并回报变更）'
+                    ? t('multiconv.edge.flowPlaceholder')
+                    : t('multiconv.edge.contextPlaceholder')
                 }
                 onChange={(event) => setEditText(event.target.value)}
                 onKeyDown={(event) => {
@@ -1228,7 +1272,7 @@ function MultiConvWorkspaceInner({
                 disabled={savingLink}
                 onClick={() => setEditingLink(null)}
               >
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1236,7 +1280,11 @@ function MultiConvWorkspaceInner({
                 disabled={savingLink}
                 onClick={saveLinkPrompt}
               >
-                {savingLink ? '保存中…' : editingIsFlow ? '保存流控指令' : '保存提示词'}
+                {savingLink
+                  ? t('multiconv.edge.saving')
+                  : editingIsFlow
+                    ? t('multiconv.edge.saveFlow')
+                    : t('multiconv.edge.savePrompt')}
               </button>
             </footer>
           </div>

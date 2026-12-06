@@ -370,6 +370,67 @@ button:disabled {
   font-size: 12px;
 }
 
+/* ---------------- topbar language switch (中 / EN) ---------------- */
+.lang-toggle {
+  height: 28px;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: #0c121b;
+  color: var(--dim);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+
+.lang-toggle:hover {
+  border-color: rgba(232, 180, 95, 0.5);
+  background: #131b26;
+  box-shadow: 0 0 12px -6px rgba(232, 180, 95, 0.85);
+}
+
+.lang-toggle:active {
+  transform: translateY(1px);
+}
+
+.lang-toggle:focus-visible {
+  outline: 1px solid rgba(232, 180, 95, 0.7);
+  outline-offset: 1px;
+}
+
+.lang-toggle .lang-opt {
+  min-width: 23px;
+  height: 22px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  color: var(--dim);
+  transition: background 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.lang-toggle .lang-opt.is-active {
+  color: #171207;
+  background: linear-gradient(180deg, #f2c476, var(--gold));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.22),
+    0 0 10px -4px rgba(232, 180, 95, 0.9);
+}
+
+.lang-toggle .lang-divider {
+  padding: 0 1px;
+  font-size: 9px;
+  color: #3b4759;
+}
+
 .run-badge {
   min-width: 16px;
   height: 16px;
@@ -509,6 +570,11 @@ button:disabled {
   letter-spacing: 0.16em;
   color: var(--dim);
   pointer-events: none;
+}
+
+/* I18nProvider syncs <html lang> on every language switch. */
+html[lang='en'] .react-flow__minimap::after {
+  content: 'MINIMAP';
 }
 
 .canvas-zoom-panel {

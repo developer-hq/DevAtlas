@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useI18n } from './i18n.js';
 
 const PLATFORM =
   typeof navigator !== 'undefined' ? `${navigator.platform || ''} ${navigator.userAgent || ''}` : '';
@@ -6,7 +7,7 @@ const IS_WIN = /Win/i.test(PLATFORM);
 const IS_MAC = /Mac|iPhone|iPad|iPod/i.test(PLATFORM);
 
 // 按当前操作系统给出可直接粘贴执行的安装命令。
-function installCommand(id) {
+function installCommand(id, isEn = false) {
   if (id === 'claude') {
     return IS_WIN
       ? 'npm i -g @anthropic-ai/claude-code'
@@ -18,33 +19,9 @@ function installCommand(id) {
       : 'curl -fsSL https://antigravity.google/cli/install.sh | bash';
   }
   return IS_MAC
-    ? 'npm i -g @openai/codex  # 或 brew install --cask codex'
+    ? `npm i -g @openai/codex  # ${isEn ? 'or' : '或'} brew install --cask codex`
     : 'npm i -g @openai/codex';
 }
-
-const CLI_CARDS = [
-  {
-    id: 'claude',
-    badge: 'CC',
-    name: 'Claude Code',
-    sub: 'Anthropic 官方 CLI',
-    hint: '安装后在终端运行 claude 完成登录或配置 ~/.claude/settings.json',
-  },
-  {
-    id: 'agy',
-    badge: 'AGY',
-    name: 'Antigravity CLI (agy)',
-    sub: 'Google Antigravity',
-    hint: '安装后运行 agy 完成 Google 账号登录（或配置 GEMINI_API_KEY）',
-  },
-  {
-    id: 'codex',
-    badge: 'CDX',
-    name: 'OpenAI Codex CLI (codex)',
-    sub: 'OpenAI 官方 CLI',
-    hint: '安装后运行 codex login 完成登录（或配置 OPENAI_API_KEY）',
-  },
-];
 
 function cliEntry(clis, id) {
   if (!clis) return null;
@@ -97,6 +74,7 @@ export default function CliSetupSuggestionModal({
   onUseBash,
   onClose,
 }) {
+  const { t, isEn } = useI18n();
   const [copied, setCopied] = useState(null);
   const copyTimer = useRef(null);
 
@@ -111,16 +89,40 @@ export default function CliSetupSuggestionModal({
 
   if (!open) return null;
 
+  const cards = [
+    {
+      id: 'claude',
+      badge: 'CC',
+      name: 'Claude Code',
+      sub: isEn ? t('cliSetup.officialClaude') : 'Anthropic 官方 CLI',
+      hint: t('cliSetup.installHintClaude'),
+    },
+    {
+      id: 'agy',
+      badge: 'AGY',
+      name: 'Antigravity CLI (agy)',
+      sub: isEn ? t('cliSetup.officialAgy') : 'Google Antigravity',
+      hint: t('cliSetup.installHintAgy'),
+    },
+    {
+      id: 'codex',
+      badge: 'CDX',
+      name: 'OpenAI Codex CLI (codex)',
+      sub: isEn ? t('cliSetup.officialCodex') : 'OpenAI 官方 CLI',
+      hint: t('cliSetup.installHintCodex'),
+    },
+  ];
+
   const noneInstalled = clis
     ? clis.hasAnyAiCli !== undefined
       ? clis.hasAnyAiCli === false
-      : CLI_CARDS.every((item) => {
+      : cards.every((item) => {
           const entry = cliEntry(clis, item.id);
           return Boolean(entry) && entry.found === false;
         })
     : false;
 
-  const title = noneInstalled ? '未检测到可用的 AI CLI 工具' : '配置 AI CLI 工具';
+  const title = noneInstalled ? t('cliSetup.title') : t('cliSetup.subtitle');
 
   const copyCommand = async (id, command) => {
     const ok = await copyText(command);
@@ -144,7 +146,7 @@ export default function CliSetupSuggestionModal({
             <span className="modal-kicker">CLI SETUP</span>
             <h2>{title}</h2>
           </div>
-          <button type="button" className="icon-btn" onClick={onClose} title="关闭安装引导">
+          <button type="button" className="icon-btn" onClick={onClose} title={t('cliSetup.close')}>
             ✕
           </button>
         </header>
@@ -152,25 +154,33 @@ export default function CliSetupSuggestionModal({
         <div className="modal-body cli-setup-body">
           {noneInstalled ? (
             <p className="cli-setup-lead">
-              {'当前系统未检测到 Claude Code、Antigravity ('}
+              {isEn
+                ? 'No Claude Code, Antigravity ('
+                : '当前系统未检测到 Claude Code、Antigravity ('}
               <code>agy</code>
-              {') 或 Codex CLI。建议至少安装并完成其中一个 CLI 的登录配置后再开启 AI 对话；在此之前，你仍可以直接打开 '}
-              <strong>Bash 终端</strong>
-              {' 使用（甚至直接在 Bash 终端里完成安装）。'}
+              {isEn
+                ? ') or Codex CLI was detected on this system. Install and sign in to at least one of them before using AI chats; until then you can still open the '
+                : ') 或 Codex CLI。建议至少安装并完成其中一个 CLI 的登录配置后再开启 AI 对话；在此之前，你仍可以直接打开 '}
+              <strong>{isEn ? 'Bash terminal' : 'Bash 终端'}</strong>
+              {isEn
+                ? ' (you can even install the CLI from inside it).'
+                : ' 使用（甚至直接在 Bash 终端里完成安装）。'}
             </p>
           ) : (
             <p className="cli-setup-lead">
-              {'这个对话需要的 AI CLI 尚未就绪。下面是各工具的安装与登录方式，完成后点击「重新检测 CLI」即可继续；也可以先改用 '}
-              <strong>Bash 终端</strong>
-              {'。'}
+              {isEn
+                ? 'The AI CLI required by this chat is not ready. Below are the install and login steps for each tool; when finished, click “Recheck CLI” to continue. You can also use a '
+                : '这个对话需要的 AI CLI 尚未就绪。下面是各工具的安装与登录方式，完成后点击「重新检测 CLI」即可继续；也可以先改用 '}
+              <strong>{isEn ? 'Bash terminal' : 'Bash 终端'}</strong>
+              {isEn ? ' for now.' : '。'}
             </p>
           )}
 
           <div className="cli-setup-list">
-            {CLI_CARDS.map((item) => {
+            {cards.map((item) => {
               const entry = cliEntry(clis, item.id);
               const found = noneInstalled ? false : entry ? entry.found !== false : true;
-              const command = installCommand(item.id);
+              const command = installCommand(item.id, isEn);
               return (
                 <section className="cli-setup-card" key={item.id}>
                   <div className="cli-setup-card-head">
@@ -182,7 +192,7 @@ export default function CliSetupSuggestionModal({
                       <span className="cli-setup-card-sub">{item.sub}</span>
                     </div>
                     <span className={`cli-setup-status ${found ? 'ok' : 'missing'}`}>
-                      {found ? '已安装' : '未安装'}
+                      {found ? t('cliSetup.installed') : t('cliSetup.notInstalled')}
                     </span>
                   </div>
 
@@ -192,9 +202,9 @@ export default function CliSetupSuggestionModal({
                       type="button"
                       className="btn tiny"
                       onClick={() => copyCommand(item.id, command)}
-                      title="复制安装命令"
+                      title={t('cliSetup.copyCommand')}
                     >
-                      {copied === item.id ? '已复制' : '复制命令'}
+                      {copied === item.id ? t('cliSetup.copied') : t('cliSetup.copy')}
                     </button>
                   </div>
 
@@ -207,14 +217,14 @@ export default function CliSetupSuggestionModal({
 
         <footer className="modal-foot cli-setup-foot">
           <button type="button" className="btn" onClick={onRecheck} disabled={rechecking}>
-            {rechecking ? '检测中…' : '重新检测 CLI'}
+            {rechecking ? t('cliSetup.checking') : t('cliSetup.recheck')}
           </button>
           <span className="cli-setup-foot-spacer" />
           <button type="button" className="btn" onClick={onUseBash}>
-            先使用 Bash 终端
+            {isEn ? 'Use Bash Terminal' : '先使用 Bash 终端'}
           </button>
           <button type="button" className="btn primary" onClick={onClose}>
-            稍后再说
+            {isEn ? 'Maybe Later' : '稍后再说'}
           </button>
         </footer>
       </div>

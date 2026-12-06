@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useI18n } from './i18n.js';
 import './TerminalImageBubble.css';
 
 function formatBytes(size) {
@@ -10,8 +11,8 @@ function formatBytes(size) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function imageLabel(image) {
-  return image?.originalName || image?.filename || '未命名图片';
+function imageLabel(image, fallback = '') {
+  return image?.originalName || image?.filename || fallback;
 }
 
 function stopPropagation(event) {
@@ -31,6 +32,7 @@ export default function TerminalImageBubble({
   onClear,
   onPickFiles,
 }) {
+  const { t, isEn } = useI18n();
   const [expanded, setExpanded] = useState(false);
   const [previewImage, setPreviewImage] = useState(null);
   const rootRef = useRef(null);
@@ -89,7 +91,7 @@ export default function TerminalImageBubble({
 
   const latest = imageList.length > 0 ? imageList[imageList.length - 1] : null;
   const canAdd = !disabled && !uploading;
-  const previewName = imageLabel(previewImage);
+  const previewName = imageLabel(previewImage, t('imageBubble.untitled'));
 
   if (!uploading && !statusText && imageList.length === 0) return null;
 
@@ -109,7 +111,7 @@ export default function TerminalImageBubble({
             className="terminal-img-lightbox"
             role="dialog"
             aria-modal="true"
-            aria-label="图片预览"
+            aria-label={t('imageBubble.preview')}
             onClick={stopPropagation}
           >
             <div className="terminal-img-lightbox-head">
@@ -123,8 +125,8 @@ export default function TerminalImageBubble({
                 type="button"
                 className="terminal-img-lightbox-close"
                 onClick={() => setPreviewImage(null)}
-                title="关闭预览"
-                aria-label="关闭预览"
+                title={t('imageBubble.closePreview')}
+                aria-label={t('imageBubble.closePreview')}
               >
                 ✕
               </button>
@@ -134,7 +136,9 @@ export default function TerminalImageBubble({
               {previewImage.url ? (
                 <img src={previewImage.url} alt={previewName} />
               ) : (
-                <div className="terminal-img-lightbox-missing">图片地址不可用</div>
+                <div className="terminal-img-lightbox-missing">
+                  {isEn ? 'Image URL unavailable' : '图片地址不可用'}
+                </div>
               )}
             </div>
 
@@ -147,9 +151,9 @@ export default function TerminalImageBubble({
                   setPreviewImage(null);
                 }}
                 disabled={disabled}
-                title="再次插入路径到终端（不自动发送）"
+                title={t('imageBubble.reinsert')}
               >
-                再次插入到终端
+                {isEn ? 'Insert into terminal again' : '再次插入到终端'}
               </button>
               <button
                 type="button"
@@ -158,9 +162,9 @@ export default function TerminalImageBubble({
                   onDelete?.(previewImage);
                   setPreviewImage(null);
                 }}
-                title="删除图片"
+                title={t('imageBubble.delete')}
               >
-                删除图片
+                {t('imageBubble.delete')}
               </button>
             </div>
           </div>
@@ -182,9 +186,13 @@ export default function TerminalImageBubble({
         onContextMenu={stopPropagation}
       >
         {expanded && (
-          <div className="terminal-img-popover" role="dialog" aria-label="已传图片">
+          <div
+            className="terminal-img-popover"
+            role="dialog"
+            aria-label={t('imageBubble.uploaded')}
+          >
             <div className="terminal-img-pop-head">
-              <span className="terminal-img-pop-title">已传图片</span>
+              <span className="terminal-img-pop-title">{t('imageBubble.uploaded')}</span>
               <span className="terminal-img-count">{imageList.length}</span>
               <div className="terminal-img-pop-actions">
                 <button
@@ -192,26 +200,26 @@ export default function TerminalImageBubble({
                   className="terminal-img-add"
                   onClick={onPickFiles}
                   disabled={!canAdd}
-                  title={uploading ? '正在上传图片' : '添加图片'}
+                  title={uploading ? t('imageBubble.uploading') : t('imageBubble.add')}
                 >
-                  + 添加
+                  {isEn ? '+ Add' : '+ 添加'}
                 </button>
                 {imageList.length > 0 && (
                   <button
                     type="button"
                     className="terminal-img-clear"
                     onClick={onClear}
-                    title="清空全部图片"
+                    title={t('imageBubble.clearAll')}
                   >
-                    清空
+                    {isEn ? 'Clear' : '清空'}
                   </button>
                 )}
                 <button
                   type="button"
                   className="terminal-img-close"
                   onClick={() => setExpanded(false)}
-                  title="收起图片面板"
-                  aria-label="收起图片面板"
+                  title={t('imageBubble.collapse')}
+                  aria-label={t('imageBubble.collapse')}
                 >
                   ✕
                 </button>
@@ -221,20 +229,24 @@ export default function TerminalImageBubble({
             <div className="terminal-img-list">
               {imageList.length === 0 && (
                 <div className="terminal-img-empty">
-                  {uploading ? '正在上传图片…' : '还没有上传图片'}
+                  {uploading
+                    ? isEn
+                      ? 'Uploading image…'
+                      : '正在上传图片…'
+                    : t('imageBubble.empty')}
                 </div>
               )}
 
               {imageList.map((image) => {
-                const name = imageLabel(image);
+                const name = imageLabel(image, t('imageBubble.untitled'));
                 return (
                   <div className="terminal-img-item" key={image.id}>
                     <button
                       type="button"
                       className="terminal-img-thumb"
                       onClick={() => setPreviewImage(image)}
-                      title="点击查看大图"
-                      aria-label={`查看大图：${name}`}
+                      title={t('imageBubble.viewLarge')}
+                      aria-label={t('imageBubble.viewLargeNamed', { name })}
                     >
                       {image.url ? (
                         <img src={image.url} alt={name} loading="lazy" />
@@ -259,8 +271,8 @@ export default function TerminalImageBubble({
                           onInsert?.(image);
                         }}
                         disabled={disabled}
-                        title="再次插入路径（不自动发送）"
-                        aria-label={`再次插入：${name}`}
+                        title={t('imageBubble.reinsertShort')}
+                        aria-label={t('imageBubble.reinsertNamed', { name })}
                       >
                         ↵
                       </button>
@@ -271,8 +283,8 @@ export default function TerminalImageBubble({
                           event.stopPropagation();
                           onDelete?.(image);
                         }}
-                        title="删除图片"
-                        aria-label={`删除：${name}`}
+                        title={t('imageBubble.delete')}
+                        aria-label={t('imageBubble.deleteNamed', { name })}
                       >
                         ×
                       </button>
@@ -284,7 +296,9 @@ export default function TerminalImageBubble({
 
             {!compact && (
               <div className="terminal-img-foot">
-                点击缩略图放大 · ↵ 再次插入路径（不自动发送）
+                {isEn
+                  ? 'Click a thumbnail to enlarge · ↵ inserts the path again (not sent automatically)'
+                  : '点击缩略图放大 · ↵ 再次插入路径（不自动发送）'}
               </div>
             )}
           </div>
@@ -295,7 +309,7 @@ export default function TerminalImageBubble({
           className={`terminal-img-pill${expanded ? ' is-open' : ''}${uploading ? ' is-uploading' : ''}`}
           onClick={() => setExpanded((value) => !value)}
           aria-expanded={expanded}
-          title="查看已上传图片"
+          title={t('imageBubble.viewUploaded')}
         >
           {uploading ? (
             <span className="terminal-img-spinner" aria-hidden="true" />
@@ -306,7 +320,13 @@ export default function TerminalImageBubble({
           )}
 
           <span className="terminal-img-pill-text">
-            {uploading ? '正在上传图片…' : latest ? `${imageList.length} 张图片` : '图片'}
+            {uploading
+              ? isEn
+                ? 'Uploading image…'
+                : '正在上传图片…'
+              : latest
+                ? t('imageBubble.count', { count: imageList.length })
+                : t('imageBubble.image')}
           </span>
 
           {statusText && <span className="terminal-img-status">{statusText}</span>}

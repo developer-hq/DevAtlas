@@ -29,6 +29,14 @@ function log(...args) {
   console.log('[devatlas]', ...args);
 }
 
+// Child CLIs inherit process.env, so keep DEVATLAS_LANG aligned with the
+// active project language (flow-guard-hook.js reads it for block messages).
+function syncLanguageEnv() {
+  try {
+    process.env.DEVATLAS_LANG = store.getLanguage(store.get());
+  } catch {}
+}
+
 function asyncRoute(fn) {
   return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 }
@@ -69,6 +77,7 @@ function taskCardInput(value) {
 
 async function main() {
   store.init();
+  syncLanguageEnv();
   // 启动时清理不再活跃会话的上传目录与过期文件（尽力而为，绝不阻断启动）。
   try {
     const activeIds = new Set();
@@ -193,7 +202,11 @@ async function main() {
       timeline?.beginRun({
         convId,
         trigger: 'a2a',
-        prompt: instruction || 'A2A 接收上游报告（Hook 只读思考后向人类提问）',
+        prompt:
+          instruction ||
+          (store.getLanguage(store.get()) === 'en'
+            ? 'Receive the upstream A2A report (Hook read-only; think, then ask a human)'
+            : 'A2A 接收上游报告（Hook 只读思考后向人类提问）'),
         a2aSourceTitle: sourceTitle,
       });
     },
@@ -224,7 +237,7 @@ async function main() {
     if (workdocJobs.has(nodeId)) return;
     if (!force && node.workdoc) {
       const content = workdoc.read(node).content;
-      if (content.length > 320 && !content.includes('_待补充')) {
+      if (content.length > 320 && !content.includes('_待补充') && !content.includes('_TBD')) {
         return;
       }
     }
@@ -235,7 +248,14 @@ async function main() {
         if (result && result.ok) {
           broadcast({ type: 'workdoc', nodeId, status: 'ready' });
         } else {
-          broadcast({ type: 'workdoc', nodeId, status: 'fallback', error: result?.error || 'AI 初始化失败' });
+          broadcast({
+            type: 'workdoc',
+            nodeId,
+            status: 'fallback',
+            error:
+              result?.error ||
+              (store.getLanguage(store.get()) === 'en' ? 'AI initialisation failed' : 'AI 初始化失败'),
+          });
         }
       } catch (error) {
         console.error('[workdoc] agent init failed:', error.message);
@@ -250,8 +270,8 @@ async function main() {
   async function appendToDoc(node, section, text) {
     const key = String(section || 'done').trim();
     if (/^(todo|待办)/i.test(key)) return workdoc.addTodo(node, text);
-    if (/^(done|完成|已完成)/i.test(key)) return workdoc.appendDone(node, text);
-    if (/^(rule|rules|规则|决策)/i.test(key)) return workdoc.addRule(node, text);
+    if (/^(done|completed|changes|完成|已完成)/i.test(key)) return workdoc.appendDone(node, text);
+    if (/^(rule|rules|mandatory|规则|决策)/i.test(key)) return workdoc.addRule(node, text);
     return workdoc.writeSection(node, key, text);
   }
 
@@ -290,6 +310,7 @@ async function main() {
       app: 'devatlas',
       version: 1,
       prod: PROD,
+      lang: store.getLanguage(store.get()),
       root: store.get().project.root,
       running: pty.runningCount(),
       claude: claude.detect(),
@@ -332,7 +353,9 @@ async function main() {
         ? req.body.conversations.map((item) => asString(item, 60).trim()).filter(Boolean).slice(0, 3)
         : [];
       const node = store.addNode({
-        title: asString(req.body?.title, 80).trim() || '新任务组',
+        title:
+          asString(req.body?.title, 80).trim() ||
+          (store.getLanguage(store.get()) === 'en' ? 'New Task Group' : '新任务组'),
         subtitle: asString(req.body?.subtitle, 40),
         color: validColor(req.body?.color),
         cwd: asString(req.body?.cwd, 400),
@@ -363,7 +386,10 @@ async function main() {
     const conv =
       (req.query.convId && found.conversations.find((item) => item.id === req.query.convId)) ||
       found.conversations[0] ||
-      { title: '（新对话）', sessionId: '' };
+      {
+        title: store.getLanguage(store.get()) === 'en' ? '(New Chat)' : '（新对话）',
+        sessionId: '',
+      };
     res.json({ context: buildContext(found, conv) });
   });
 
@@ -648,7 +674,9 @@ async function main() {
   app.patch('/api/conversations/:id', (req, res) => {
     const patch = {};
     if (req.body?.title !== undefined) {
-      patch.title = asString(req.body.title, 80).trim() || '未命名对话';
+      patch.title =
+        asString(req.body.title, 80).trim() ||
+        (store.getLanguage(store.get()) === 'en' ? 'Untitled Chat' : '未命名对话');
       patch.titleSource = 'manual';
     }
     if (req.body?.windowMode !== undefined) {
@@ -1178,8 +1206,12 @@ async function main() {
 
   app.patch('/api/settings', (req, res) => {
     store.setSettings(req.body || {});
+    syncLanguageEnv();
     broadcast({ type: 'state', state: store.get() });
-    res.json(store.get().settings);
+    res.json({
+      ...store.get().settings,
+      lang: store.getLanguage(store.get()),
+    });
   });
 
   app.post('/api/open-folder', (req, res) => {
@@ -1394,7 +1426,11 @@ async function main() {
     if (error && error.type === 'entity.too.large') {
       return res.status(413).json({ error: '图片超过 20MB 大小限制' });
     }
-    res.status(500).json({ error: error.message || '服务器错误' });
+    res.status(500).json({
+      error:
+        error.message ||
+        (store.getLanguage(store.get()) === 'en' ? 'Server error' : '服务器错误'),
+    });
   });
 
   server.on('error', (error) => {

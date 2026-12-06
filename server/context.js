@@ -23,9 +23,9 @@ function workdocCommands(node) {
   };
 }
 
-function line(label, value) {
+function line(label, value, separator = '：') {
   const text = String(value ?? '').trim();
-  return text ? `- ${label}：${text}` : null;
+  return text ? `- ${label}${separator}${text}` : null;
 }
 
 function short(value, max = 220) {
@@ -88,16 +88,18 @@ function upstreamNodes(state, node) {
 
 function buildContext(node, conv) {
   const state = store.get();
+  const en = store.getLanguage(state) === 'en';
   const root = state.project.root;
   const card = node.taskCard || {};
   const docs = workdocCommands(node);
   const cwd = node.cwd ? path.resolve(root, node.cwd) : root;
   const upstreams = upstreamNodes(state, node);
+  const sep = en ? ': ' : '：';
 
   // 共享文档只列路径（去重），正文交给 CC 按需 Read，避免每个会话重复携带几千字。
   const docRefs = dedupeDocRefs([
-    { label: '全局工作文档', file: globalDocPath() },
-    { label: '当前任务组工作文档', file: taskDocPath(node) },
+    { label: en ? 'Global workdoc' : '全局工作文档', file: globalDocPath() },
+    { label: en ? 'Current task group workdoc' : '当前任务组工作文档', file: taskDocPath(node) },
     ...upstreams.map((source) => {
       const file = workdoc.fileFor(source);
       let exists = false;
@@ -106,57 +108,109 @@ function buildContext(node, conv) {
       } catch {
         exists = false;
       }
-      return { label: `上游「${source.title}」工作文档`, file: exists ? file : '' };
+      return {
+        label: en ? `Upstream “${source.title}” workdoc` : `上游「${source.title}」工作文档`,
+        file: exists ? file : '',
+      };
     }),
   ]);
 
-  const taskLines = [
-    line('为什么做', card.why),
-    line('讨论过什么', card.discussed),
-    line('怎么做', card.steps),
-    line('进度记录', card.progress),
-    line('当前阻塞', card.blocker),
-    line('下一步', card.next),
-  ].filter(Boolean);
+  const taskLines = en
+    ? [
+        line('Why', card.why, sep),
+        line('Discussed', card.discussed, sep),
+        line('Steps', card.steps, sep),
+        line('Progress', card.progress, sep),
+        line('Current blocker', card.blocker, sep),
+        line('Next', card.next, sep),
+      ].filter(Boolean)
+    : [
+        line('为什么做', card.why),
+        line('讨论过什么', card.discussed),
+        line('怎么做', card.steps),
+        line('进度记录', card.progress),
+        line('当前阻塞', card.blocker),
+        line('下一步', card.next),
+      ].filter(Boolean);
 
-  const parts = [
-    `你是由 DevAtlas 开发图谱调度的 ${cliLabel(conv)} 会话，只负责当前任务组。`,
-    '## 项目',
-    `- 项目：${state.project.name}`,
-    `- 工作目录：${cwd}`,
-    `- 当前对话：${conv.title}${conv.sessionId ? `（session: ${conv.sessionId}）` : ''}`,
-    '## 当前任务组',
-    `- 标题：${node.title}${node.subtitle ? `（${node.subtitle}）` : ''}`,
-    `- 进度：${card.percent || 0}%`,
-    ...taskLines,
-    ...(upstreams.length
-      ? [
-          '## 上游任务组（连线参考，勿越权修改）',
-          ...upstreams.map((source) => {
-            const sourceCard = source.taskCard || {};
-            const tail = sourceCard.next ? ` · 下一步：${short(sourceCard.next, 100)}` : '';
-            return `- 「${source.title}」· 进度 ${sourceCard.percent || 0}%${tail}`;
-          }),
-        ]
-      : []),
-    '## 共享文档（按需 Read，勿在提示词中重复索取正文）',
-    ...docRefs.map((ref) => `- ${ref.label}：${ref.file}`),
-    '## 工作文档写入（必须用命令，勿直接 Edit/Write）',
-    `- 本组：\`${docs.task} append "改了什么/怎么验证"\`；另有 todo、done、rule 子命令`,
-    `- 全局：\`${docs.global} append "跨组改动/决策"\``,
-    '## 协作约定',
-    '- 所有读写限制在项目根目录内，不要修改 .devatlas 数据目录。',
-    '- 先读相关共享文档与现有代码，只改当前任务组范围内的文件；完成后说明改动、验证方式与剩余风险。',
-  ];
+  const parts = en
+    ? [
+        `You are a ${cliLabel(conv)} session orchestrated by DevAtlas Agent Atlas, responsible only for the current task group.`,
+        '## Project',
+        `- Project: ${state.project.name}`,
+        `- Working directory: ${cwd}`,
+        `- Current chat: ${conv.title}${conv.sessionId ? ` (session: ${conv.sessionId})` : ''}`,
+        '## Current Task Group',
+        `- Title: ${node.title}${node.subtitle ? ` (${node.subtitle})` : ''}`,
+        `- Progress: ${card.percent || 0}%`,
+        ...taskLines,
+        ...(upstreams.length
+          ? [
+              '## Upstream Task Groups (Reference Only — Do Not Modify Outside Scope)',
+              ...upstreams.map((source) => {
+                const sourceCard = source.taskCard || {};
+                const tail = sourceCard.next ? ` · Next: ${short(sourceCard.next, 100)}` : '';
+                return `- “${source.title}” · ${sourceCard.percent || 0}%${tail}`;
+              }),
+            ]
+          : []),
+        '## Shared Workdocs (Read on demand; do not ask for their full text in the prompt)',
+        ...docRefs.map((ref) => `- ${ref.label}: ${ref.file}`),
+        '## Writing to Workdocs (must use the command, never Edit/Write directly)',
+        `- This group: \`${docs.task} append "what changed / how verified"\`; also supports todo, done, and rule subcommands`,
+        `- Global: \`${docs.global} append "cross-group changes / decisions"\``,
+        '## Collaboration Rules',
+        '- Keep all reads and writes inside the project root; do not modify the .devatlas data directory.',
+        '- Read the relevant shared workdocs and existing code first; only touch files within this task group; when done, state the changes, how you verified them, and any remaining risks.',
+      ]
+    : [
+        `你是由 DevAtlas 开发图谱调度的 ${cliLabel(conv)} 会话，只负责当前任务组。`,
+        '## 项目',
+        `- 项目：${state.project.name}`,
+        `- 工作目录：${cwd}`,
+        `- 当前对话：${conv.title}${conv.sessionId ? `（session: ${conv.sessionId}）` : ''}`,
+        '## 当前任务组',
+        `- 标题：${node.title}${node.subtitle ? `（${node.subtitle}）` : ''}`,
+        `- 进度：${card.percent || 0}%`,
+        ...taskLines,
+        ...(upstreams.length
+          ? [
+              '## 上游任务组（连线参考，勿越权修改）',
+              ...upstreams.map((source) => {
+                const sourceCard = source.taskCard || {};
+                const tail = sourceCard.next ? ` · 下一步：${short(sourceCard.next, 100)}` : '';
+                return `- 「${source.title}」· 进度 ${sourceCard.percent || 0}%${tail}`;
+              }),
+            ]
+          : []),
+        '## 共享文档（按需 Read，勿在提示词中重复索取正文）',
+        ...docRefs.map((ref) => `- ${ref.label}：${ref.file}`),
+        '## 工作文档写入（必须用命令，勿直接 Edit/Write）',
+        `- 本组：\`${docs.task} append "改了什么/怎么验证"\`；另有 todo、done、rule 子命令`,
+        `- 全局：\`${docs.global} append "跨组改动/决策"\``,
+        '## 协作约定',
+        '- 所有读写限制在项目根目录内，不要修改 .devatlas 数据目录。',
+        '- 先读相关共享文档与现有代码，只改当前任务组范围内的文件；完成后说明改动、验证方式与剩余风险。',
+      ];
   const text = parts.filter((item) => item !== null).join('\n');
-  return text.length > MAX_CONTEXT ? `${text.slice(0, MAX_CONTEXT)}\n…（上下文已截断）` : text;
+  const truncated = en ? '\n… (context truncated)' : '\n…（上下文已截断）';
+  return text.length > MAX_CONTEXT ? `${text.slice(0, MAX_CONTEXT)}${truncated}` : text;
 }
 
 // 多对话画布中的子会话（连线/派生新建）只注入极简系统提示词，
 // 避免把全局工作文档、任务卡、协作规则等冗余上下文全部塞进 --append-system-prompt。
 function buildMinimalContext(node, conv) {
   const state = store.get();
+  const en = store.getLanguage(state) === 'en';
   const cwd = node.cwd ? path.resolve(state.project.root, node.cwd) : state.project.root;
+  if (en) {
+    return [
+      `You are a ${cliLabel(conv)} child session in the DevAtlas multi-conv canvas.`,
+      `- Project: ${state.project.name} (${cwd})`,
+      `- Chat: ${conv.title}${conv.sessionId ? ` (session: ${conv.sessionId})` : ''}`,
+      '- Focus on the link handoff or the task directly assigned by the user; keep all changes inside the project root.',
+    ].join('\n');
+  }
   return [
     `你是 DevAtlas 多对话画布中的 ${cliLabel(conv)} 子会话。`,
     `- 项目：${state.project.name}（${cwd}）`,
@@ -178,9 +232,12 @@ function writeSnapshot(convId, text) {
 }
 
 // 中途补充：同一上游会话已同步过时，提示只关注 sinceAt 之后的增量。
-function midSessionNote(sinceAt) {
+function midSessionNote(sinceAt, en = false) {
   const ts = String(sinceAt || '').trim();
-  return ts ? `（仅关注 ${ts} 之后的新增进展，无需重复此前已同步内容）` : '';
+  if (!ts) return '';
+  return en
+    ? ` (Focus only on progress after ${ts}; there is no need to repeat what has already been synced.)`
+    : `（仅关注 ${ts} 之后的新增进展，无需重复此前已同步内容）`;
 }
 
 // 多对话复杂窗口：极简上下文提取提示词；midSession=true 时为中途增量补充。
@@ -195,11 +252,19 @@ function buildExtractPrompt({
   sinceAt = '',
 }) {
   const conv = sourceConv || {};
+  const en = store.getLanguage(store.get()) === 'en';
   const sessionId = conv.sessionId || '';
-  const file = transcriptFile || '尚未生成';
+  const file = transcriptFile || (en ? 'not generated yet' : '尚未生成');
   let head;
   if (midSession) {
-    head = `[${token}] （中途补充上下文）请仅读取新增关联会话记录文件 ${file}（session id: ${sessionId}），用 3-5 句话提炼与当前任务相关的增量要点后等待我的问题；不要重复当前对话已讨论的内容，不要扫描代码库或修改文件。${midSessionNote(sinceAt)}`;
+    head = en
+      ? `[${token}] (Mid-session context supplement) Read only the newly related session transcript file ${file} (session id: ${sessionId}). Extract the incremental points relevant to the current task in 3-5 sentences, then wait for my question. Do not repeat what this chat has already discussed; do not scan the codebase or modify files.${midSessionNote(sinceAt, en)}`
+      : `[${token}] （中途补充上下文）请仅读取新增关联会话记录文件 ${file}（session id: ${sessionId}），用 3-5 句话提炼与当前任务相关的增量要点后等待我的问题；不要重复当前对话已讨论的内容，不要扫描代码库或修改文件。${midSessionNote(sinceAt)}`;
+  } else if (en) {
+    head =
+      direction === 'return'
+        ? `[${token}] Read only the child-chat transcript file ${file} (session id: ${sessionId}). Briefly summarize its conclusions and changes in 3-5 sentences, then wait for my question. Do not scan the codebase or modify files.`
+        : `[${token}] Read only the session transcript file ${file} (session id: ${sessionId}). Briefly summarize the core context in 3-5 sentences, then wait for my question. Do not scan the codebase or modify files.`;
   } else {
     head =
       direction === 'return'
@@ -208,7 +273,7 @@ function buildExtractPrompt({
   }
   const parts = [head];
   if (typeof customPrompt === 'string' && customPrompt.trim()) {
-    parts.push(`补充要求：${customPrompt.trim()}`);
+    parts.push(en ? `Additional requirement: ${customPrompt.trim()}` : `补充要求：${customPrompt.trim()}`);
   }
   return parts.join('\n');
 }
@@ -305,13 +370,25 @@ function buildBatchExtractPrompt(items, options = {}) {
   }
 
   const midSession = unique.some((item) => item.midSession);
-  const header = midSession
-    ? '（中途补充上下文）请按下列记录文件逐个只读提取增量上下文：每个文件仅用 3-5 句话提炼与当前任务相关的新增要点，不要重复当前对话已讨论的内容，不要扫描代码库或修改文件，提炼后等待我的问题。'
-    : '请按下列记录文件逐个只读提取上下文：每个文件仅用 3-5 句话总结结论与改动，不要扫描代码库或修改文件，总结后等待我的问题。';
+  const en = store.getLanguage(store.get()) === 'en';
+  const header = en
+    ? midSession
+      ? '(Mid-session context supplement) Read the transcript files below one by one and extract only incremental context: for each file, use 3-5 sentences to capture new points relevant to the current task. Do not repeat what this chat has already discussed; do not scan the codebase or modify files. Wait for my question after the summary.'
+      : 'Read the transcript files below one by one and extract context only: for each file, summarize conclusions and changes in 3-5 sentences. Do not scan the codebase or modify files. Wait for my question after the summary.'
+    : midSession
+      ? '（中途补充上下文）请按下列记录文件逐个只读提取增量上下文：每个文件仅用 3-5 句话提炼与当前任务相关的新增要点，不要重复当前对话已讨论的内容，不要扫描代码库或修改文件，提炼后等待我的问题。'
+      : '请按下列记录文件逐个只读提取上下文：每个文件仅用 3-5 句话总结结论与改动，不要扫描代码库或修改文件，总结后等待我的问题。';
   const parts = [
     header,
     ...unique.map((item) => {
       const tokens = item.tokens.map((token) => `[${token}]`).join(' ');
+      if (en) {
+        const kind = item.direction === 'return' ? 'child return' : 'upstream chat';
+        const sessionId = item.sessionId || '(no session id)';
+        const file = item.transcriptFile || 'not generated yet';
+        const note = item.midSession ? midSessionNote(item.sinceAt, true) : '';
+        return `- ${tokens} ${kind} session ${sessionId} (transcript: ${file})${note}`;
+      }
       const kind = item.direction === 'return' ? '子对话回传' : '上游对话';
       const sessionId = item.sessionId || '（无 session id）';
       const file = item.transcriptFile || '尚未生成';
@@ -319,7 +396,9 @@ function buildBatchExtractPrompt(items, options = {}) {
       return `- ${tokens} ${kind} session ${sessionId}（记录文件：${file}）${note}`;
     }),
   ];
-  if (prompts.length) parts.push(`补充要求：${prompts.join('；')}`);
+  if (prompts.length) {
+    parts.push(en ? `Additional requirements: ${prompts.join('; ')}` : `补充要求：${prompts.join('；')}`);
+  }
   return parts.join('\n');
 }
 

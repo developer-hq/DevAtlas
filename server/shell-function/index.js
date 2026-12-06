@@ -2,9 +2,24 @@ const { BaseCliProvider } = require('../cli/BaseCliProvider');
 const { ShellDetector } = require('./detector');
 const { ShellSessionStrategy } = require('./session');
 
+function wantsEnglish() {
+  return String(process.env.DEVATLAS_LANG || '')
+    .trim()
+    .toLowerCase()
+    .startsWith('en');
+}
+
 class ShellProvider extends BaseCliProvider {
   constructor() {
     super({ id: 'shell', label: 'Bash 终端', shortLabel: 'SH', isAiCli: false });
+    // Read the language lazily so a settings change (which updates
+    // process.env.DEVATLAS_LANG) is reflected without re-creating providers.
+    Object.defineProperty(this, 'label', {
+      enumerable: true,
+      configurable: true,
+      get: () => (wantsEnglish() ? 'Bash Terminal' : 'Bash 终端'),
+      set: () => {},
+    });
     this.detector = new ShellDetector();
     this.session = new ShellSessionStrategy();
   }
@@ -67,7 +82,9 @@ class ShellProvider extends BaseCliProvider {
 
   async runHeadless() {
     throw new Error(
-      'Bash 终端不支持 AI 生成，请先安装 Claude Code、Antigravity 或 Codex CLI 之一。'
+      wantsEnglish()
+        ? 'The Bash terminal does not support AI generation. Install Claude Code, Antigravity, or Codex CLI first.'
+        : 'Bash 终端不支持 AI 生成，请先安装 Claude Code、Antigravity 或 Codex CLI 之一。'
     );
   }
 }

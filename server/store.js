@@ -43,6 +43,42 @@ const FLOW_STATES = ['idle', 'armed', 'queued', 'transmitting', 'completed', 'bl
 const FLOW_MODES = ['auto_exec', 'ask_human_only'];
 const LINK_STATUSES = ['draft', 'delivering', 'locked'];
 
+// ---------------- 语言（zh / en） ----------------
+
+/** 归一化设置里的语言值：'' | 'zh' | 'en'。 */
+function normalizeLanguageSetting(value) {
+  const text = String(value == null ? '' : value).trim().toLowerCase();
+  if (text.startsWith('en')) return 'en';
+  if (text.startsWith('zh')) return 'zh';
+  return '';
+}
+
+/**
+ * 当前语言：显式 settings.language 优先，其次 DEVATLAS_LANG，默认中文。
+ * 兼容历史中文看板：没有 language 字段时保持 'zh'。
+ */
+function getLanguage(state) {
+  const settingsLang = state && state.settings ? state.settings.language : '';
+  const source = settingsLang || process.env.DEVATLAS_LANG || '';
+  return String(source).trim().toLowerCase().startsWith('en') ? 'en' : 'zh';
+}
+
+function isEnglish() {
+  return getLanguage(state) === 'en';
+}
+
+function defaultGroupTitle() {
+  return isEnglish() ? 'New Task Group' : '新任务组';
+}
+
+function defaultChatTitle() {
+  return isEnglish() ? 'New Chat' : '新对话';
+}
+
+function inboxTitle() {
+  return isEnglish() ? 'Inbox' : '收件箱';
+}
+
 function normalizeIsoOrNull(value) {
   return typeof value === 'string' && value.trim() ? value : null;
 }
@@ -147,8 +183,10 @@ function normalizeTimelineRuns(rawList, convIndex) {
 }
 
 function normalize(raw) {
-  const base = seed(PROJECT_ROOT, { demo: IS_DEMO });
-  const next = raw && typeof raw === 'object' ? raw : base;
+  const rawObj = raw && typeof raw === 'object' ? raw : null;
+  // New boards seed in the active language; existing boards keep their nodes.
+  const base = seed(PROJECT_ROOT, { demo: IS_DEMO, lang: getLanguage(rawObj) });
+  const next = rawObj || base;
   next.version = 1;
   next.project = {
     ...base.project,
@@ -160,6 +198,7 @@ function normalize(raw) {
   }
   next.project.name = next.project.name || path.basename(next.project.root);
   next.settings = { ...base.settings, ...(next.settings || {}) };
+  next.settings.language = normalizeLanguageSetting(next.settings.language);
   next.settings.defaultCli = normalizeCliType(next.settings.defaultCli);
   for (const key of ['agyCli', 'agyModel', 'codexCli', 'codexModel', 'shellCli']) {
     next.settings[key] = typeof next.settings[key] === 'string' ? next.settings[key] : '';
@@ -178,7 +217,7 @@ function normalize(raw) {
   if (!next.todoGroups.length) {
     next.todoGroups.push({
       id: crypto.randomUUID(),
-      title: '收件箱',
+      title: getLanguage(next) === 'en' ? 'Inbox' : '收件箱',
       createdAt: new Date().toISOString(),
     });
   }
@@ -216,7 +255,9 @@ function normalize(raw) {
       }
       conv.startedBefore = Boolean(conv.startedBefore);
       conv.firstPrompt = typeof conv.firstPrompt === 'string' ? conv.firstPrompt : '';
-      const generic = /^(新对话|未命名对话|对话\s*\d+|会话\s*\d+)$/i.test(String(conv.title || '').trim());
+      const generic = /^(新对话|未命名对话|对话\s*\d+|会话\s*\d+|new chat|untitled chat|chat\s*\d+)$/i.test(
+        String(conv.title || '').trim()
+      );
       if (!['manual', 'pending', 'prompt', 'auto', 'task-card'].includes(conv.titleSource)) {
         conv.titleSource = generic ? 'pending' : 'manual';
       }
@@ -420,7 +461,7 @@ function makeConversation(title, index = 1, extra = {}) {
       : null;
   return {
     id: crypto.randomUUID(),
-    title: explicit || '新对话',
+    title: explicit || defaultChatTitle(),
     titleSource: explicit ? 'manual' : 'pending',
     parentConvId,
     windowMode: extra.windowMode === 'multi' ? 'multi' : 'single',
@@ -448,14 +489,16 @@ function conversationTitle(node, index = 1) {
   const card = node.taskCard || {};
   const clean = (value) =>
     String(value || '')
-      .replace(/^(下一步|当前下一步)[:：\s]*/i, '')
+      .replace(/^(下一步|当前下一步|next step|next)[:：\s-]*/i, '')
       .replace(/\s+/g, ' ')
       .replace(/[。；;，,、\s]+$/g, '')
       .trim();
   const base = clean(card.next) || clean(card.why) || clean(card.discussed);
   const clause = base.split(/[，,。；;]/)[0].trim();
   const chosen = clause.length >= 6 ? clause : base;
-  const fallback = `${node.title || '任务组'} · 会话 ${index}`;
+  const fallback = isEnglish()
+    ? `${node.title || 'Task Group'} · Chat ${index}`
+    : `${node.title || '任务组'} · 会话 ${index}`;
   let title = chosen ? Array.from(chosen).slice(0, 22).join('') : fallback;
   const used = new Set((node.conversations || []).map((conv) => conv.title));
   if (used.has(title)) {
@@ -469,7 +512,7 @@ function conversationTitle(node, index = 1) {
 function addNode({
   x = 0,
   y = 0,
-  title = '新任务组',
+  title = '',
   subtitle,
   color,
   cwd = '',
@@ -479,7 +522,7 @@ function addNode({
   const palette = ['#e8b45f', '#6fcf97', '#e07a8b', '#6aa9f0', '#b79bf0', '#8b9bb4'];
   const node = {
     id: crypto.randomUUID(),
-    title,
+    title: String(title || '').trim() || defaultGroupTitle(),
     subtitle: subtitle || 'NEW GROUP',
     color: color || palette[get().nodes.length % palette.length],
     x: Math.round(x),
@@ -510,7 +553,7 @@ function duplicateNode(nodeId, { dx = 44, dy = 44 } = {}) {
   return addNode({
     x: Number(source.x || 0) + dx,
     y: Number(source.y || 0) + dy,
-    title: `${source.title} 副本`,
+    title: `${source.title}${isEnglish() ? ' copy' : ' 副本'}`,
     subtitle: source.subtitle,
     color: source.color,
     cwd: source.cwd,
@@ -681,7 +724,7 @@ function deleteTodoGroup(groupId) {
   if (!fallback) {
     fallback = {
       id: crypto.randomUUID(),
-      title: '收件箱',
+      title: inboxTitle(),
       createdAt: new Date().toISOString(),
     };
     get().todoGroups.push(fallback);
@@ -835,6 +878,7 @@ function setViewport(viewport) {
 function setSettings(patch) {
   if (!patch || typeof patch !== 'object') return get().settings;
   const settings = get().settings;
+  if (patch.language !== undefined) settings.language = normalizeLanguageSetting(patch.language);
   if (typeof patch.model === 'string') settings.model = patch.model.trim();
   if (typeof patch.claudeCli === 'string') settings.claudeCli = patch.claudeCli.trim();
   if (isValidCliType(patch.defaultCli)) settings.defaultCli = normalizeCliType(patch.defaultCli);
@@ -1172,6 +1216,8 @@ function removeTimelineRunsForConv(convId) {
 
 module.exports = {
   MAX_TIMELINE_RUNS,
+  getLanguage,
+  normalizeLanguageSetting,
   ROOT,
   PROJECT_ROOT,
   DATA_DIR,

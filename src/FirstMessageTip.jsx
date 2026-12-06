@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { api } from './api.js';
+import { useI18n } from './i18n.js';
 
 const cache = new Map();
 const FADE_MS = 200;
@@ -107,15 +108,25 @@ export function useFirstMessageTip() {
 }
 
 export function FirstMessageBubble({ tip, onKeepOpen, onScheduleHide }) {
+  const { t } = useI18n();
   if (!tip) return null;
-  const width = Math.min(360, window.innerWidth - 24);
-  const left = Math.max(12, Math.min(tip.rect.left, window.innerWidth - width - 12));
-  const estimated = 190;
-  let top = tip.rect.bottom + 8;
-  if (top + estimated > window.innerHeight - 12) {
-    top = Math.max(12, tip.rect.top - estimated - 8);
+  const width = Math.min(300, window.innerWidth - 24);
+  // Prefer the open space beside the row: to its right when it fits, otherwise
+  // to its left. This keeps the amber bubble off the row itself and off the
+  // neighbouring cards, so the first prompt is never clipped by the card edge.
+  let left = tip.rect.right + 12;
+  if (left + width > window.innerWidth - 12) {
+    left = tip.rect.left - width - 12;
   }
-  const bubbleTop = Math.max(12, Math.min(top, window.innerHeight - 120));
+  if (left < 12) {
+    left = Math.max(12, Math.min(tip.rect.left, window.innerWidth - width - 12));
+  }
+  const estimated = 170;
+  let top = tip.rect.top - 4;
+  if (top + estimated > window.innerHeight - 12) {
+    top = Math.max(12, window.innerHeight - estimated - 12);
+  }
+  const bubbleTop = Math.max(12, top);
   return createPortal(
     <div
       className={`first-msg-tip${tip.leaving ? ' leaving' : ''}`}
@@ -125,13 +136,15 @@ export function FirstMessageBubble({ tip, onKeepOpen, onScheduleHide }) {
       onMouseLeave={() => onScheduleHide && onScheduleHide(200)}
     >
       <div className="first-msg-kicker">
-        第一条人类消息
+        {t('node.firstPrompt')}
         {tip.loading && <i className="first-msg-loading" />}
       </div>
       <div className="first-msg-body">
-        {tip.loading ? '正在读取会话记录…' : tip.error || tip.text || '这个对话还没有人类消息'}
+        {tip.loading
+          ? t('node.firstPromptLoading')
+          : tip.error || tip.text || t('node.firstPromptEmpty')}
       </div>
-      <div className="first-msg-foot">移开 0.2s 后雾化消失 · 可移入滚动</div>
+      <div className="first-msg-foot">{t('node.firstPromptFade')}</div>
     </div>,
     document.body
   );

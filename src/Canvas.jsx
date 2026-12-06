@@ -22,7 +22,8 @@ import SchematicFlowEdge, {
   schematicWireColor,
 } from './SchematicFlowEdge.jsx';
 import { resolveLinkFlowState } from './ContextLinkEdge.jsx';
-import { isLive, statusMeta } from './status.js';
+import { isLive } from './status.js';
+import { useI18n } from './i18n.js';
 
 const IS_MAC =
   typeof navigator !== 'undefined' &&
@@ -41,11 +42,12 @@ edgeTypes.schematicFlow = SchematicFlowEdge;
 
 function ZoomBadge({ onFit }) {
   const { zoom } = useViewport();
+  const { t } = useI18n();
   return (
     <div className="zoom-badge">
       <span>{Math.round((zoom || 1) * 100)}%</span>
-      <button onClick={onFit} title="适应画布">
-        适应
+      <button onClick={onFit} title={t('canvas.fitViewTip')}>
+        {t('canvas.fitView')}
       </button>
     </div>
   );
@@ -82,6 +84,8 @@ export default function Canvas({
   onUpdateFlowLink,
   onDeleteFlowLink,
   onOpenWorkdoc,
+  onOpenGlobalWorkdoc,
+  onAIGenerate,
   notifications,
   notifOpen,
   onToggleNotifOpen,
@@ -104,6 +108,7 @@ export default function Canvas({
   onRenameTodoGroup,
   onDeleteTodoGroup,
 }) {
+  const { t, isEn } = useI18n();
   const { screenToFlowPosition, setCenter, setViewport, fitView, getNodes, getViewport } = useReactFlow();
   const [menu, setMenu] = useState(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState(null);
@@ -306,7 +311,7 @@ export default function Canvas({
         selected: isSelected,
         reconnectable: true,
         animated: active,
-        label: '🔗 上下文',
+        label: t('canvas.contextLabel'),
         labelStyle: {
           fill: accent ? '#f3d59b' : '#8ea0b5',
           fontSize: 9,
@@ -414,6 +419,7 @@ export default function Canvas({
     state.convLinks,
     state.edges,
     state.nodes,
+    t,
   ]);
 
   useEffect(() => {
@@ -453,14 +459,14 @@ export default function Canvas({
         const node = (state.nodes || []).find((item) => item.id === selectedNodeId);
         if (!node) return;
         event.preventDefault();
-        if (window.confirm(`删除任务组「${node.title}」及其所有对话？此操作不可撤销。`)) {
+        if (window.confirm(t('node.deleteGroupConfirm', { title: node.title }))) {
           onDeleteNode(node.id);
         }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onDeleteEdge, onDeleteNode, selectedEdgeId, selectedNodeId, state.nodes]);
+  }, [onDeleteEdge, onDeleteNode, selectedEdgeId, selectedNodeId, state.nodes, t]);
 
   const openPaneMenu = (event) => {
     event.preventDefault();
@@ -552,14 +558,14 @@ export default function Canvas({
     const targetConvId = readConvId(connection.targetHandle);
     if (sourceConvId && targetConvId) {
       if (sourceConvId === targetConvId) {
-        onNotify?.('不能把流控连线连接到同一个对话', 'error');
+        onNotify?.(t('canvas.toast.flowSelf'), 'error');
         return;
       }
       onCreateFlowLink?.(sourceConvId, targetConvId);
       return;
     }
     if (sourceConvId || targetConvId) {
-      onNotify?.('请把连线拖到另一个对话（Chat）左右的青色电路引脚圆点上', 'error');
+      onNotify?.(t('canvas.toast.flowDropHint'), 'error');
       return;
     }
     // 两端都是任务卡手柄：走原有的任务组上下文虚线连线。
@@ -728,10 +734,10 @@ export default function Canvas({
                 return next;
               });
             }}
-            title={railOpen ? '折叠任务组列表' : '展开任务组列表'}
+            title={railOpen ? t('sidebar.collapseRail') : t('sidebar.expandRail')}
           >
             <span className="rail-head-text">
-              <span className="rail-kicker">PROJECT MAP</span>
+              <span className="rail-kicker">{t('sidebar.projectMap')}</span>
               <strong>{projectName}</strong>
             </span>
             <span className="rail-chevron">{railOpen ? '▾' : '▸'}</span>
@@ -758,7 +764,7 @@ export default function Canvas({
                         {live ? `${live}▶` : conversations.length}
                       </span>
                       {waiting > 0 && (
-                        <span className="rail-wait" title={`${waiting} 个等待输入`}>
+                        <span className="rail-wait" title={t('sidebar.waitingCount', { count: waiting })}>
                           !
                         </span>
                       )}
@@ -768,16 +774,16 @@ export default function Canvas({
               </div>
               <div className="rail-legend">
                 <span>
-                  <i className="legend-dot running" /> 执行中
+                  <i className="legend-dot running" /> {t('sidebar.legendRunning')}
                 </span>
                 <span>
-                  <i className="legend-dot waiting" /> 待处理
+                  <i className="legend-dot waiting" /> {t('sidebar.legendWaiting')}
                 </span>
                 <span>
-                  <i className="legend-dot idle" /> 未启动
+                  <i className="legend-dot idle" /> {t('sidebar.legendIdle')}
                 </span>
               </div>
-              <div className="rail-hint">空白处右键 · 新增任务组</div>
+              <div className="rail-hint">{t('sidebar.rightClickHint')}</div>
             </>
           )}
         </section>
@@ -810,8 +816,8 @@ export default function Canvas({
 
       {(state.nodes || []).length === 0 && (
         <div className="canvas-empty">
-          <p>画布还是空的</p>
-          <button onClick={() => handleCreate({ x: 200, y: 160 })}>创建第一个任务组</button>
+          <p>{t('sidebar.canvasEmpty')}</p>
+          <button onClick={() => handleCreate({ x: 200, y: 160 })}>{t('sidebar.createFirstGroup')}</button>
         </div>
       )}
 
@@ -828,14 +834,12 @@ export default function Canvas({
             menu.convLinkMode ? (
               <>
                 <div className="context-head context-conv-head">
-                  <strong>⏣ A2A 电路流控</strong>
-                  <span>从「{menuConvEntry.conv.title}」拉出到…</span>
+                  <strong>{isEn ? '⏣ A2A Flow Control' : '⏣ A2A 电路流控'}</strong>
+                  <span>{t('canvas.menu.connectTo', { title: menuConvEntry.conv.title })}</span>
                 </div>
-                <div className="context-hint">
-                  选择另一个对话作为下游，自动生成 90° 直角电路流控连线
-                </div>
+                <div className="context-hint">{t('canvas.menu.selectTarget')}</div>
                 {flowTargetGroups.length === 0 && (
-                  <div className="context-empty">没有其它可连接的对话</div>
+                  <div className="context-empty">{t('sidebar.noTarget')}</div>
                 )}
                 {flowTargetGroups.map((group) => (
                   <div key={group.node.id} className="context-conv-group">
@@ -858,7 +862,7 @@ export default function Canvas({
                   </div>
                 ))}
                 <div className="context-sep" />
-                <button onClick={() => setMenu({ ...menu, convLinkMode: false })}>返回</button>
+                <button onClick={() => setMenu({ ...menu, convLinkMode: false })}>{t('canvas.menu.back')}</button>
               </>
             ) : (
             <>
@@ -875,7 +879,7 @@ export default function Canvas({
                   onExtractContext?.(menuConvEntry.conv.id);
                 }}
               >
-                ⧉ 提取上下文
+                {t('node.menu.extractContext')}
               </button>
               <button
                 onClick={() => {
@@ -883,7 +887,7 @@ export default function Canvas({
                   onOpenConv(menuConvEntry.node.id, menuConvEntry.conv.id);
                 }}
               >
-                打开终端
+                {t('node.menu.openTerminal')}
               </button>
               <button
                 onClick={async () => {
@@ -892,37 +896,45 @@ export default function Canvas({
                   onOpenConv(menuConvEntry.node.id, menuConvEntry.conv.id);
                 }}
               >
-                以多对话画布打开
+                {t('node.menu.openMultiCanvas')}
               </button>
               {menuConvEntry.conv.cliType !== 'shell' && (
                 <button
                   className="accent"
-                  title="选择另一个对话，直接建立 90° 电路流控连线"
+                  title={t('node.menu.flowLinkTip')}
                   onClick={() => setMenu({ ...menu, convLinkMode: true })}
                 >
-                  ⏣ 拉出 A2A 电路流控连线 →
+                  {t('node.menu.flowLink')}
                 </button>
               )}
               <div className="context-sep" />
               <button
                 disabled={busy}
-                title={menuConvLive ? '重启当前对话终端' : '启动或重启当前对话终端'}
+                title={
+                  menuConvLive
+                    ? t('node.menu.restartChatTip')
+                    : t('node.menu.startOrRestartChatTip')
+                }
                 onClick={() => {
                   setMenu(null);
                   onRestartConv?.(menuConvEntry.conv.id);
                 }}
               >
-                重启对话
+                {t('node.menu.restartChat')}
               </button>
               <button
                 disabled={busy || !menuConvLive || menuConvEntry.conv.status === 'stopping'}
-                title={menuConvLive ? '停止当前运行中的对话终端' : '当前对话未运行'}
+                title={
+                  menuConvLive
+                    ? t('node.menu.stopChatTip')
+                    : t('node.menu.stopChatDisabledTip')
+                }
                 onClick={() => {
                   setMenu(null);
                   onStopConv?.(menuConvEntry.conv.id);
                 }}
               >
-                停止对话
+                {t('node.menu.stopChat')}
               </button>
               <div className="context-sep" />
               <button
@@ -938,16 +950,17 @@ export default function Canvas({
                       ).length,
                     0
                   );
-                  const extra = childCount > 0 ? `及其 ${childCount} 个子 CC ` : '';
-                  if (window.confirm(`删除对话「${conv.title}」${extra}？终端会被结束。`)) {
+                  const extra =
+                    childCount > 0 ? t('node.deleteChatConfirmExtra', { count: childCount }) : '';
+                  if (window.confirm(t('node.deleteChatConfirm', { title: conv.title, extra }))) {
                     onDeleteConversation(conv);
                   }
                 }}
               >
-                删除对话
+                {t('node.deleteChat')}
               </button>
               <div className="context-hint">
-                {`提取后可直接在终端里 ${MOD_KEY}V 粘贴`}
+                {t('node.menu.extractHint', { key: MOD_KEY })}
               </div>
             </>
             )
@@ -955,9 +968,11 @@ export default function Canvas({
             menu.connectMode ? (
               <>
                 <div className="context-head" style={{ color: menuNode.color }}>
-                  从「{menuNode.title}」连线到…
+                  {t('canvas.menu.connectTo', { title: menuNode.title })}
                 </div>
-                {connectTargets.length === 0 && <div className="context-empty">没有可连接的任务组</div>}
+                {connectTargets.length === 0 && (
+                  <div className="context-empty">{t('canvas.menu.noConnectTargets')}</div>
+                )}
                 {connectTargets.map((target) => (
                   <button
                     key={target.id}
@@ -971,7 +986,7 @@ export default function Canvas({
                   </button>
                 ))}
                 <div className="context-sep" />
-                <button onClick={() => setMenu({ ...menu, connectMode: false })}>返回</button>
+                <button onClick={() => setMenu({ ...menu, connectMode: false })}>{t('canvas.menu.back')}</button>
               </>
             ) : (
               <>
@@ -984,7 +999,7 @@ export default function Canvas({
                     onAddConversation(menuNode.id, selectedCli);
                   }}
                 >
-                  新建对话
+                  {t('node.menu.newChat')}
                 </button>
                 {menuLatestConv && (
                   <>
@@ -994,7 +1009,7 @@ export default function Canvas({
                         onOpenConv(menuNode.id, menuLatestConv.id);
                       }}
                     >
-                      打开最近的终端
+                      {t('node.menu.openLatest')}
                     </button>
                     <button
                       className="accent"
@@ -1003,12 +1018,12 @@ export default function Canvas({
                         onExtractContext?.(menuLatestConv.id);
                       }}
                     >
-                      ⧉ 提取最近对话上下文
+                      {t('node.menu.extractLatest')}
                     </button>
                   </>
                 )}
                 <button onClick={() => setMenu({ ...menu, connectMode: true })}>
-                  连线到任务组…
+                  {t('node.menu.linkToGroup')}
                 </button>
                 <button
                   onClick={() => {
@@ -1016,7 +1031,7 @@ export default function Canvas({
                     onSelectNode(menuNode.id);
                   }}
                 >
-                  查看任务组
+                  {t('node.menu.viewGroup')}
                 </button>
                 <button
                   onClick={() => {
@@ -1024,7 +1039,7 @@ export default function Canvas({
                     onOpenWorkdoc?.(menuNode.id);
                   }}
                 >
-                  ▤ 工作文档
+                  {t('node.menu.openWorkdoc')}
                 </button>
                 <button
                   onClick={() => {
@@ -1032,39 +1047,37 @@ export default function Canvas({
                     onDuplicateNode?.(menuNode.id);
                   }}
                 >
-                  复制任务组 <kbd>{`${MOD_KEY}C`}</kbd>
+                  {t('node.menu.copyGroup')} <kbd>{`${MOD_KEY}C`}</kbd>
                 </button>
                 <div className="context-sep" />
                 <button
                   className="danger"
                   onClick={() => {
                     setMenu(null);
-                    if (window.confirm(`删除任务组「${menuNode.title}」及其所有对话？`)) {
+                    if (window.confirm(t('node.deleteGroupConfirmShort', { title: menuNode.title }))) {
                       onDeleteNode(menuNode.id);
                     }
                   }}
                 >
-                  删除任务组
+                  {t('node.deleteGroup')}
                 </button>
-                <div className="context-hint">拖动标题栏移动 · 拖边上的圆点连线</div>
+                <div className="context-hint">{t('node.menu.dragHint')}</div>
               </>
             )
           ) : menuEdge ? (
             <>
-              <div className="context-head">连线</div>
+              <div className="context-head">{t('canvas.menu.edgeTitle')}</div>
               <div className="context-sub">
                 {findNode(menuEdge.source)?.title || '?'} → {findNode(menuEdge.target)?.title || '?'}
               </div>
-              <div className="context-hint">
-                源任务组的任务卡 + 工作文档会注入目标任务的 Claude 会话
-              </div>
+              <div className="context-hint">{t('canvas.menu.edgeHint')}</div>
               <button
                 onClick={() => {
                   setMenu(null);
                   onUpdateEdge(menuEdge.id, menuEdge.target, menuEdge.source);
                 }}
               >
-                反向连线
+                {t('canvas.menu.reverseEdge')}
               </button>
               <button
                 className="danger"
@@ -1073,16 +1086,35 @@ export default function Canvas({
                   onDeleteEdge(menuEdge.id);
                 }}
               >
-                删除连线
+                {t('canvas.menu.deleteEdge')}
               </button>
-              <div className="context-hint">拖动线的端点可改接 · 选中后按 Delete 删除</div>
+              <div className="context-hint">{t('canvas.menu.edgeDragHint')}</div>
             </>
           ) : (
             <>
-              <div className="context-head">画布</div>
-              <button onClick={() => handleCreate(menu.flow)}>新增任务组</button>
-              <button onClick={() => fitView({ padding: 0.25, duration: 500 })}>适应画布</button>
-              <div className="context-hint">从节点边缘圆点拖到另一个节点即可连线</div>
+              <div className="context-head">{t('canvas.menu.title')}</div>
+              <button onClick={() => handleCreate(menu.flow)}>+ {t('canvas.menu.newGroup')}</button>
+              <button
+                className="accent"
+                onClick={() => {
+                  setMenu(null);
+                  onAIGenerate?.();
+                }}
+              >
+                ✦ {t('canvas.menu.aiGenerate')}
+              </button>
+              <button onClick={() => fitView({ padding: 0.25, duration: 500 })}>
+                {t('canvas.menu.fitView')}
+              </button>
+              <button
+                onClick={() => {
+                  setMenu(null);
+                  onOpenGlobalWorkdoc?.();
+                }}
+              >
+                ▤ {t('canvas.menu.openGlobalWorkdoc')}
+              </button>
+              <div className="context-hint">{t('canvas.menu.hint')}</div>
             </>
           )}
         </div>
@@ -1098,20 +1130,20 @@ export default function Canvas({
           <div
             className="mcw-modal"
             role="dialog"
-            aria-label="配置 A2A 流控指令"
+            aria-label={t('canvas.flow.title')}
             onMouseDown={(event) => event.stopPropagation()}
           >
             <header className="mcw-modal-head">
               <div>
                 <span className="mcw-modal-kicker mcw-modal-kicker--flow">
-                  A2A FLOW CONTROL · 主画布电路流控
+                  {t('canvas.flow.kicker')}
                 </span>
-                <h3>配置 A2A 流控指令</h3>
+                <h3>{t('canvas.flow.title')}</h3>
               </div>
               <button
                 type="button"
                 className="mcw-modal-close"
-                aria-label="关闭"
+                aria-label={t('common.close')}
                 disabled={savingFlow}
                 onClick={() => setFlowEditor(null)}
               >
@@ -1120,19 +1152,21 @@ export default function Canvas({
             </header>
             <div className="mcw-modal-body">
               <div className="mcw-modal-route">
-                <span>{convIndex.get(flowEditor.sourceConvId)?.conv.title || '上游对话'}</span>
+                <span>
+                  {convIndex.get(flowEditor.sourceConvId)?.conv.title || t('canvas.flow.upstream')}
+                </span>
                 <i>→</i>
-                <span>{convIndex.get(flowEditor.targetConvId)?.conv.title || '下游对话'}</span>
+                <span>
+                  {convIndex.get(flowEditor.targetConvId)?.conv.title || t('canvas.flow.downstream')}
+                </span>
               </div>
-              <p className="mcw-modal-note">
-                填写后上游完成时下游自动执行；留空则开启 Hook 只读保护，下游思考后向人类提问，每条连线最多通信 1 次。
-              </p>
+              <p className="mcw-modal-note">{t('canvas.flow.note')}</p>
               <textarea
                 className="mcw-modal-textarea"
                 value={flowPrompt}
                 rows={6}
                 spellCheck={false}
-                placeholder="例如：读取上游产出的修复代码并补充边界单元测试（留空则向人类提问）"
+                placeholder={t('canvas.flow.placeholder')}
                 onChange={(event) => setFlowPrompt(event.target.value)}
                 onKeyDown={(event) => {
                   if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
@@ -1151,7 +1185,7 @@ export default function Canvas({
                 disabled={savingFlow}
                 onClick={() => setFlowEditor(null)}
               >
-                取消
+                {t('common.cancel')}
               </button>
               <button
                 type="button"
@@ -1159,7 +1193,7 @@ export default function Canvas({
                 disabled={savingFlow}
                 onClick={saveFlowPrompt}
               >
-                {savingFlow ? '保存中…' : '保存流控指令'}
+                {savingFlow ? t('canvas.flow.saving') : t('canvas.flow.save')}
               </button>
             </footer>
           </div>
@@ -1167,13 +1201,18 @@ export default function Canvas({
       )}
 
       <div className="canvas-legend">
-        {(state.nodes || []).length} 个组 ·{' '}
-        {(state.nodes || []).reduce((sum, node) => sum + (node.conversations?.length || 0), 0)} 个对话 ·{' '}
-        {statusMeta('running').label} {[...(state.nodes || [])].reduce(
-          (sum, node) => sum + (node.conversations || []).filter((conv) => isLive(conv.status)).length,
-          0
-        )}{' '}
-        个终端
+        {t('canvas.footerStats', {
+          groups: (state.nodes || []).length,
+          chats: (state.nodes || []).reduce(
+            (sum, node) => sum + (node.conversations?.length || 0),
+            0
+          ),
+          running: [...(state.nodes || [])].reduce(
+            (sum, node) =>
+              sum + (node.conversations || []).filter((conv) => isLive(conv.status)).length,
+            0
+          ),
+        })}
       </div>
     </div>
   );

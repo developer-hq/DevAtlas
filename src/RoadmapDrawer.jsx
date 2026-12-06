@@ -9,6 +9,7 @@ import React, {
 import { createPortal } from 'react-dom';
 import { cliMeta } from './api.js';
 import { statusMeta } from './status.js';
+import { translate, useI18n } from './i18n.js';
 import { FirstMessageBubble, useFirstMessageTip } from './FirstMessageTip.jsx';
 import './RoadmapDrawer.css';
 
@@ -156,22 +157,22 @@ function runTrigger(run) {
   return String(run.trigger ?? run.source ?? run.origin ?? '').toLowerCase();
 }
 
-function runStatusMeta(run) {
+function runStatusMeta(run, lang = 'zh') {
   const status = String(run.status || '').toLowerCase();
   if (status === 'running' || status === 'starting' || status === 'live' || status === 'busy') {
-    return { label: '执行中', tone: 'running' };
+    return statusMeta('running', lang);
   }
-  if (status === 'waiting') return { label: '等待输入', tone: 'waiting' };
+  if (status === 'waiting') return statusMeta('waiting', lang);
   if (status === 'exited' || status === 'failed' || status === 'error') {
-    return { label: '异常退出', tone: 'exited' };
+    return statusMeta('exited', lang);
   }
   if (status === 'stopped' || status === 'cancelled' || status === 'canceled') {
-    return { label: '已停止', tone: 'stopped' };
+    return statusMeta('stopped', lang);
   }
-  return { label: '已完成', tone: 'done' };
+  return { label: translate(lang, 'roadmap.detail.done'), tone: 'done' };
 }
 
-function triggerLabel(run, compact = false) {
+function triggerLabel(run, compact = false, lang = 'zh') {
   const trigger = runTrigger(run);
   if (trigger === 'a2a') {
     const from = firstText(
@@ -182,11 +183,13 @@ function triggerLabel(run, compact = false) {
       run.triggerLabel,
       run.reason
     );
-    if (compact) return '⏣ A2A 流控';
-    return from ? `⏣ A2A 来自「${from}」` : '⏣ A2A 流控';
+    if (compact) return translate(lang, 'roadmap.a2aBadge');
+    return from
+      ? translate(lang, 'roadmap.a2aFrom', { from })
+      : translate(lang, 'roadmap.a2aBadge');
   }
   if (trigger === 'human' || trigger === 'prompt' || trigger === 'user' || trigger === 'manual') {
-    return '人类提示词';
+    return translate(lang, 'roadmap.humanPrompt');
   }
   if (
     trigger === 'resume' ||
@@ -194,10 +197,13 @@ function triggerLabel(run, compact = false) {
     trigger === 'session' ||
     trigger === 'snapshot'
   ) {
-    return '历史会话';
+    return translate(lang, 'roadmap.history');
   }
-  if (trigger && trigger !== 'auto') return firstText(run.triggerLabel, run.trigger) || '会话记录';
-  return '会话记录';
+  if (trigger === 'system') return lang === 'en' ? 'System' : '系统';
+  if (trigger && trigger !== 'auto') {
+    return firstText(run.triggerLabel, run.trigger) || translate(lang, 'roadmap.sessionRecord');
+  }
+  return translate(lang, 'roadmap.sessionRecord');
 }
 
 function pad(value) {
@@ -275,7 +281,7 @@ function runKey(run, conv, index) {
  * 后端时间轴按 convId 记录；这里用 state.nodes 里的任务组/对话补全标题与颜色，
  * 并兼容已删除对话、缺失 nodeId 的历史操作。
  */
-function buildGroups(nodes, runs) {
+function buildGroups(nodes, runs, lang = 'zh') {
   const runsByConv = new Map();
   const unknownNodeRuns = [];
   for (const run of Array.isArray(runs) ? runs : []) {
@@ -334,7 +340,7 @@ function buildGroups(nodes, runs) {
       rows.push({
         conv: {
           id: convId,
-          title: firstText(sample.convTitle, sample.title, '已删除的对话'),
+          title: firstText(sample.convTitle, sample.title, translate(lang, 'roadmap.deletedConv')),
           status: sample.status || 'idle',
           cliType: sample.cliType,
         },
@@ -369,7 +375,7 @@ function buildGroups(nodes, runs) {
       const sample = list[0] || {};
       const node = {
         id: key,
-        title: firstText(sample.nodeTitle, sample.groupTitle, '未归属任务组'),
+        title: firstText(sample.nodeTitle, sample.groupTitle, translate(lang, 'roadmap.ungrouped')),
         color: sample.nodeColor || '#7b879b',
         taskCard: {},
         synthetic: true,
@@ -384,7 +390,7 @@ function buildGroups(nodes, runs) {
       const rows = [...rowsByConv.entries()].map(([convId, rowList]) => ({
         conv: {
           id: convId,
-          title: firstText(rowList[0]?.convTitle, rowList[0]?.title, '未知对话'),
+          title: firstText(rowList[0]?.convTitle, rowList[0]?.title, translate(lang, 'roadmap.unknownConv')),
           status: rowList[0]?.status || 'idle',
           cliType: rowList[0]?.cliType,
         },
@@ -412,6 +418,7 @@ export default function RoadmapDrawer({
   onOpenConv,
   onSelectNode,
 }) {
+  const { t, isEn, lang } = useI18n();
   const drawerRef = useRef(null);
   const viewportRef = useRef(null);
   const clickTimerRef = useRef(0);
@@ -449,7 +456,7 @@ export default function RoadmapDrawer({
   pxPerSecRef.current = pxPerSec;
   pxPerMsRef.current = pxPerSec / 1000;
 
-  const groups = useMemo(() => buildGroups(nodes, runs), [nodes, runs]);
+  const groups = useMemo(() => buildGroups(nodes, runs, lang), [nodes, runs, lang]);
 
   const visibleGroups = useMemo(() => {
     const liveOnly = filter === 'live';
@@ -874,8 +881,11 @@ export default function RoadmapDrawer({
 
   const copySelected = async () => {
     if (!selectedInfo) return;
-    const prompt = runPromptOf(selectedInfo.run, selectedInfo.row.conv) || '（无提示词记录）';
-    const result = runResultOf(selectedInfo.run, selectedInfo.row.conv) || '（无结果记录）';
+    const prompt =
+      runPromptOf(selectedInfo.run, selectedInfo.row.conv) ||
+      t('roadmap.detail.noPromptRecord');
+    const result =
+      runResultOf(selectedInfo.run, selectedInfo.row.conv) || t('roadmap.detail.noResultRecord');
     const text = [
       `【${selectedInfo.node.title} / ${selectedInfo.row.conv.title}】`,
       `${formatDateTime(runStartMs(selectedInfo.run))} → ${formatDateTime(
@@ -919,18 +929,19 @@ export default function RoadmapDrawer({
     hoverStyle = { left, top, width };
     const start = runStartMs(run);
     const end = runEndMs(run, nowTick);
-    hoverTime = `${formatClock(start, domain.spanMs)} → ${
-      isRunLive(run) ? '进行中' : formatClock(end, domain.spanMs)
-    }（${formatDuration(end - start)}）`;
-    hoverTrigger = triggerLabel(run);
+    const endLabel = isRunLive(run) ? t('roadmap.detail.running') : formatClock(end, domain.spanMs);
+    hoverTime = isEn
+      ? `${formatClock(start, domain.spanMs)} → ${endLabel} (${formatDuration(end - start)})`
+      : `${formatClock(start, domain.spanMs)} → ${endLabel}（${formatDuration(end - start)}）`;
+    hoverTrigger = triggerLabel(run, false, lang);
     hoverPreview =
       snippet(runPromptOf(run, row.conv), 150) ||
       snippet(runResultOf(run, row.conv), 150) ||
-      '这次操作没有记录提示词';
+      (isEn ? 'No prompt was recorded for this operation' : '这次操作没有记录提示词');
   }
 
-  const selectedCli = selectedInfo ? cliMeta(selectedInfo.row.conv?.cliType) : null;
-  const selectedStatus = selectedInfo ? runStatusMeta(selectedInfo.run) : null;
+  const selectedCli = selectedInfo ? cliMeta(selectedInfo.row.conv?.cliType, lang) : null;
+  const selectedStatus = selectedInfo ? runStatusMeta(selectedInfo.run, lang) : null;
   const selectedColor = selectedInfo ? groupColor(selectedInfo.node) : '#8b9bb4';
   const selectedStart = selectedInfo ? runStartMs(selectedInfo.run) : NaN;
   const selectedEnd = selectedInfo ? runEndMs(selectedInfo.run, nowTick) : NaN;
@@ -946,14 +957,14 @@ export default function RoadmapDrawer({
           ? undefined
           : { height: `${Math.max(MIN_HEIGHT, height)}px`, flex: '0 0 auto' }
       }
-      aria-label="执行历史时间轴 Roadmap"
+      aria-label={isEn ? t('roadmap.title') : '执行历史时间轴 Roadmap'}
     >
       <div
         className="roadmap-resizer"
         role="separator"
         aria-orientation="horizontal"
-        aria-label="拖拽调整 Roadmap 高度，双击切换 1/3 与全屏"
-        title="拖拽调整高度 · 双击切换 1/3 / 全屏"
+        aria-label={t('roadmap.dragTip')}
+        title={t('roadmap.dragShortTip')}
         onPointerDown={startResize}
         onDoubleClick={handleResizeDoubleClick}
       >
@@ -963,32 +974,49 @@ export default function RoadmapDrawer({
       <header className="roadmap-head">
         <div className="roadmap-head-left">
           <span className="roadmap-kicker">ROADMAP</span>
-          <strong className="roadmap-title">执行历史时间轴</strong>
+          <strong className="roadmap-title">
+            {isEn ? 'Execution History Timeline' : '执行历史时间轴'}
+          </strong>
           <div className="roadmap-stats">
-            <span>{visibleGroups.length} 任务组</span>
-            <span>{visibleRunCount} 次操作</span>
+            <span>
+              {isEn
+                ? t('roadmap.groupCount', { count: visibleGroups.length })
+                : `${visibleGroups.length} 任务组`}
+            </span>
+            <span>
+              {isEn
+                ? t('roadmap.opCount', { count: visibleRunCount })
+                : `${visibleRunCount} 次操作`}
+            </span>
             <span className={activeRunCount > 0 ? 'is-live' : ''}>
               {activeRunCount > 0 && <i className="roadmap-live-dot" />}
-              {activeRunCount} 运行中
+              {isEn
+                ? t('roadmap.runningCount', { count: activeRunCount })
+                : `${activeRunCount} 运行中`}
             </span>
           </div>
         </div>
 
         <div className="roadmap-tools">
-          <div className="roadmap-seg" role="group" aria-label="操作筛选">
+          <div
+            className="roadmap-seg"
+            role="group"
+            aria-label={isEn ? 'Operation filter' : '操作筛选'}
+          >
             <button
               type="button"
               className={filter === 'all' ? 'is-active' : ''}
               onClick={() => setFilter('all')}
             >
-              全部
+              {t('roadmap.filterAll')}
             </button>
             <button
               type="button"
               className={filter === 'live' ? 'is-active' : ''}
               onClick={() => setFilter('live')}
+              title={t('roadmap.filterRunningTip')}
             >
-              仅运行中
+              {isEn ? t('roadmap.filterRunning') : '仅运行中'}
             </button>
           </div>
 
@@ -996,11 +1024,11 @@ export default function RoadmapDrawer({
             <select
               className="roadmap-group-select"
               value={groupFilter}
-              title="按任务组筛选"
-              aria-label="按任务组筛选"
+              title={t('roadmap.groupFilter')}
+              aria-label={t('roadmap.groupFilter')}
               onChange={(event) => setGroupFilter(event.target.value)}
             >
-              <option value="all">全部任务组</option>
+              <option value="all">{t('roadmap.allGroups')}</option>
               {groups.map((group) => (
                 <option key={group.node.id} value={group.node.id}>
                   {group.node.title}
@@ -1009,45 +1037,53 @@ export default function RoadmapDrawer({
             </select>
           )}
 
-          <div className="roadmap-zoom" role="group" aria-label="时间轴缩放">
-            <button type="button" title="缩小时间轴" onClick={() => zoomBy(1 / 1.5)}>
+          <div className="roadmap-zoom" role="group" aria-label={t('roadmap.zoom')}>
+            <button type="button" title={t('roadmap.zoomOut')} onClick={() => zoomBy(1 / 1.5)}>
               −
             </button>
             <button
               type="button"
               className="is-wide"
-              title="适应全览整段时间范围"
+              title={t('roadmap.fitAllTip')}
               onClick={() => {
                 applyFit();
                 setFitNonce((value) => value + 1);
               }}
             >
-              适应全览
+              {t('roadmap.fitAll')}
             </button>
-            <button type="button" title="放大时间轴" onClick={() => zoomBy(1.5)}>
+            <button type="button" title={t('roadmap.zoomIn')} onClick={() => zoomBy(1.5)}>
               +
             </button>
-            <button type="button" title="滚动到当前时间" onClick={jumpToNow}>
-              跳到现在
+            <button type="button" title={t('roadmap.jumpNowTip')} onClick={jumpToNow}>
+              {isEn ? t('roadmap.jumpNow') : '跳到现在'}
             </button>
           </div>
 
-          <span className="roadmap-head-hint">单击看操作 · 双击进对话 · 滚轮上下左右</span>
+          <span className="roadmap-head-hint">
+            {isEn ? t('roadmap.hint') : '单击看操作 · 双击进对话 · 滚轮上下左右'}
+          </span>
 
           <div className="roadmap-window">
             <button
               type="button"
               className={fullscreen ? 'is-active' : ''}
-              title={fullscreen ? '还原为默认 1/3 高度' : 'Roadmap 全屏（Esc 或下拉拖拽还原）'}
+              title={fullscreen ? t('roadmap.restoreDefault') : t('roadmap.fullscreenTip')}
               onClick={() => {
                 if (fullscreen) restoreDefault();
                 else onToggleFullscreen?.(true);
               }}
             >
-              {fullscreen ? '⤡ 还原 1/3' : '⤢ 全屏'}
+              {fullscreen
+                ? isEn
+                  ? t('roadmap.exitFullscreen')
+                  : '⤡ 还原 1/3'
+                : isEn
+                  ? t('roadmap.fullscreen')
+                  : '⤢ 全屏'}
             </button>
-            <button type="button" title="隐藏 Roadmap（左下角按钮可再次打开）" onClick={onClose}>
-              ▾ 隐藏
+            <button type="button" title={t('roadmap.hideTip')} onClick={onClose}>
+              ▾ {t('roadmap.hide')}
             </button>
           </div>
         </div>
@@ -1058,7 +1094,7 @@ export default function RoadmapDrawer({
           <div className="roadmap-canvas" style={{ width: `${contentWidth}px` }}>
             <div className="roadmap-axis" style={{ height: AXIS_H }}>
               <div className="roadmap-corner">
-                <span>任务组 / 对话泳道</span>
+                <span>{t('roadmap.headerGroup')}</span>
                 <span className="roadmap-corner-meta">{formatClock(domain.startMs, domain.spanMs)}</span>
               </div>
               <div className="roadmap-ruler" style={{ width: `${timelineWidth}px` }}>
@@ -1103,11 +1139,13 @@ export default function RoadmapDrawer({
 
               {visibleGroups.length === 0 && (
                 <div className="roadmap-empty-state">
-                  <strong>{filter === 'live' ? '当前没有正在运行的操作' : '还没有操作记录'}</strong>
+                  <strong>
+                    {filter === 'live' ? t('roadmap.empty.noRunning') : t('roadmap.empty.none')}
+                  </strong>
                   <span>
                     {filter === 'live'
-                      ? '切换到「全部」可以查看已完成的历史操作。'
-                      : '启动一个对话后，每次操作都会自动落到这条时间线上。'}
+                      ? t('roadmap.empty.filteredHint')
+                      : t('roadmap.empty.startHint')}
                   </span>
                 </div>
               )}
@@ -1141,7 +1179,7 @@ export default function RoadmapDrawer({
                         <button
                           type="button"
                           className="roadmap-chevron"
-                          title={isCollapsed ? '展开该任务组' : '折叠该任务组'}
+                          title={isCollapsed ? t('roadmap.expandGroup') : t('roadmap.collapseGroup')}
                           onClick={() => toggleGroup(group.node.id)}
                         >
                           {isCollapsed ? '▸' : '▾'}
@@ -1150,13 +1188,13 @@ export default function RoadmapDrawer({
                         <button
                           type="button"
                           className="roadmap-group-title"
-                          title={`${group.node.title} · 点击定位任务组`}
+                          title={t('roadmap.locateGroup', { title: group.node.title })}
                           onClick={() => onSelectNode?.(group.node.id)}
                         >
                           {group.node.title}
                         </button>
                         <span className="roadmap-progress">{Math.round(percent)}%</span>
-                        <span className="roadmap-group-runs" title={`${group.runs.length} 次操作`}>
+                        <span className="roadmap-group-runs" title={t('roadmap.runCount', { count: group.runs.length })}>
                           {group.runs.length}
                         </span>
                       </div>
@@ -1177,8 +1215,8 @@ export default function RoadmapDrawer({
                     {!isCollapsed &&
                       group.rows.map((row) => {
                         const conv = row.conv;
-                        const meta = statusMeta(conv.status);
-                        const cli = cliMeta(conv.cliType);
+                        const meta = statusMeta(conv.status, lang);
+                        const cli = cliMeta(conv.cliType, lang);
                         const visibleRuns = [...row.visibleRuns].sort(
                           (a, b) => runStartMs(a) - runStartMs(b)
                         );
@@ -1187,7 +1225,7 @@ export default function RoadmapDrawer({
                             <div
                               className="roadmap-conv-cell"
                               style={{ paddingLeft: `${16 + (row.depth || 0) * 14}px` }}
-                              title={`${conv.title} · 单击查看第一条消息 · 双击进入对话`}
+                              title={t('roadmap.convRowTip', { title: conv.title })}
                               onClick={(event) => showChatTip(event, conv.id)}
                               onDoubleClick={(event) => {
                                 event.stopPropagation();
@@ -1207,7 +1245,7 @@ export default function RoadmapDrawer({
                               <span className={`conv-cli-badge cli-${cli.id}`} title={cli.label}>
                                 {cli.short}
                               </span>
-                              <span className="roadmap-run-count" title={`${row.runs.length} 次操作`}>
+                              <span className="roadmap-run-count" title={t('roadmap.runCount', { count: row.runs.length })}>
                                 ×{row.runs.length}
                               </span>
                             </div>
@@ -1231,7 +1269,9 @@ export default function RoadmapDrawer({
                               }}
                             >
                               {row.runs.length === 0 && (
-                                <span className="roadmap-lane-empty">暂无操作记录</span>
+                                <span className="roadmap-lane-empty">
+                                  {isEn ? 'No operations yet' : '暂无操作记录'}
+                                </span>
                               )}
                               {visibleRuns.map((run, index) => {
                                 const start = runStartMs(run);
@@ -1277,7 +1317,7 @@ export default function RoadmapDrawer({
                                   >
                                     {exited && <span className="gantt-exit-stripe" />}
                                     {a2a && (
-                                      <span className="gantt-bar-a2a" title="由 A2A 流控触发">
+                                      <span className="gantt-bar-a2a" title={t('roadmap.detail.a2aSource')}>
                                         ⏣
                                       </span>
                                     )}
@@ -1307,7 +1347,7 @@ export default function RoadmapDrawer({
           <aside
             className={`roadmap-detail ${!fullscreen && height < 420 ? 'is-compact' : ''}`}
             onPointerDown={(event) => event.stopPropagation()}
-            aria-label="操作详情"
+            aria-label={t('roadmap.detail.title')}
           >
             <header className="roadmap-detail-head" style={{ '--group-color': selectedColor }}>
               <span className="roadmap-detail-group">
@@ -1317,7 +1357,7 @@ export default function RoadmapDrawer({
               <button
                 type="button"
                 className="roadmap-detail-close"
-                title="关闭详情"
+                title={t('roadmap.detail.close')}
                 onClick={() => setSelectedRunId(null)}
               >
                 ✕
@@ -1328,29 +1368,33 @@ export default function RoadmapDrawer({
                   {selectedCli?.short || 'CC'}
                 </span>
                 <span className={`roadmap-run-pill tone-${selectedStatus?.tone || 'done'}`}>
-                  {selectedStatus?.label || '已完成'}
+                  {selectedStatus?.label || t('roadmap.detail.done')}
                 </span>
               </div>
               <div className="roadmap-detail-meta">
                 <span>{formatDateTime(selectedStart)}</span>
                 <span className="arrow">→</span>
-                <span>{isRunLive(selectedInfo.run) ? '进行中' : formatDateTime(selectedEnd)}</span>
+                <span>
+                  {isRunLive(selectedInfo.run) ? t('roadmap.detail.running') : formatDateTime(selectedEnd)}
+                </span>
                 <span className="dot">·</span>
                 <span className="duration">{formatDuration(selectedEnd - selectedStart)}</span>
                 <span className="dot">·</span>
-                <span className="trigger">{triggerLabel(selectedInfo.run)}</span>
+                <span className="trigger">{triggerLabel(selectedInfo.run, false, lang)}</span>
               </div>
             </header>
 
             <div className="roadmap-detail-body">
               <section className="roadmap-detail-section">
-                <h4>本次操作 / 提示词</h4>
-                <pre className="roadmap-detail-pre">{detailPrompt || '没有记录提示词'}</pre>
+                <h4>{isEn ? 'Prompt / Action' : '本次操作 / 提示词'}</h4>
+                <pre className="roadmap-detail-pre">
+                  {detailPrompt || t('roadmap.detail.noPrompt')}
+                </pre>
               </section>
 
               <section className="roadmap-detail-section">
-                <h4>操作结果 / 摘要</h4>
-                <pre className="roadmap-detail-pre">{detailResult || '暂无结果或摘要'}</pre>
+                <h4>{isEn ? 'Result / Summary' : '操作结果 / 摘要'}</h4>
+                <pre className="roadmap-detail-pre">{detailResult || t('roadmap.detail.empty')}</pre>
               </section>
             </div>
 
@@ -1360,17 +1404,17 @@ export default function RoadmapDrawer({
                 className="btn primary"
                 onClick={() => openConv(selectedInfo.node.id, selectedInfo.row.conv.id)}
               >
-                进入该对话 ↵
+                {isEn ? t('roadmap.detail.openChat') : '进入该对话 ↵'}
               </button>
               <button
                 type="button"
                 className="btn"
                 onClick={() => onSelectNode?.(selectedInfo.node.id)}
               >
-                定位任务组
+                {t('roadmap.detail.locateGroup')}
               </button>
               <button type="button" className="btn" onClick={copySelected}>
-                {copied ? '已复制 ✓' : '复制'}
+                {copied ? t('roadmap.detail.copied') : t('roadmap.detail.copy')}
               </button>
             </footer>
           </aside>
@@ -1392,14 +1436,16 @@ export default function RoadmapDrawer({
             <div className="roadmap-hover-head">
               <i style={{ background: groupColor(hoverPayload.node) }} />
               <strong>{hoverPayload.row.conv.title}</strong>
-              <span className={`conv-cli-badge cli-${cliMeta(hoverPayload.row.conv.cliType).id}`}>
-                {cliMeta(hoverPayload.row.conv.cliType).short}
+              <span className={`conv-cli-badge cli-${cliMeta(hoverPayload.row.conv.cliType, lang).id}`}>
+                {cliMeta(hoverPayload.row.conv.cliType, lang).short}
               </span>
             </div>
             <div className="roadmap-hover-time">{hoverTime}</div>
             <div className="roadmap-hover-trigger">⏱ {hoverTrigger}</div>
             <div className="roadmap-hover-preview">{hoverPreview}</div>
-            <div className="roadmap-hover-hint">单击查看操作详情 · 双击进入对话</div>
+            <div className="roadmap-hover-hint">
+              {isEn ? 'Click for details · Double-click to open' : '单击查看操作详情 · 双击进入对话'}
+            </div>
           </div>,
           document.body
         )}
