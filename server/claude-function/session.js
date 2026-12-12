@@ -3,6 +3,11 @@ const os = require('os');
 const path = require('path');
 const store = require('../store');
 const workdoc = require('../workdoc');
+const {
+  resolveUnpackedPath,
+  resolveNodeExecutable,
+  usesElectronAsNode,
+} = require('../runtime-paths');
 
 const PROMPT_RE = /[❯>›]|Try "|bypass permissions|Claude Code/i;
 
@@ -60,11 +65,15 @@ class ClaudeSessionStrategy {
       }
     }
 
+    const nodeExec = resolveNodeExecutable();
     const useNode = info.cli.endsWith('.js');
-    const file = useNode ? process.execPath : info.cli;
+    const file = useNode ? nodeExec : info.cli;
     const args = useNode ? [info.cli, ...rest] : rest;
 
     const env = { ...process.env };
+    if (usesElectronAsNode(nodeExec)) {
+      env.ELECTRON_RUN_AS_NODE = '1';
+    }
     delete env.NO_COLOR;
     delete env.CLAUDE_CODE_ENTRYPOINT;
     env.TERM = 'xterm-256color';
@@ -77,6 +86,7 @@ class ClaudeSessionStrategy {
     env.DEVATLAS_CONV_ID = String(conv?.id || '');
     env.DEVATLAS_CLI_TYPE = 'claude';
     env.DEVATLAS_NODE_ID = node.id;
+    env.DEVATLAS_NODE_SKILLS = JSON.stringify(Array.isArray(node?.skills) ? node.skills : []);
     env.DEVATLAS_WORKDOC_FILE = path.join(store.DATA_DIR, node.workdoc || '');
     env.DEVATLAS_GLOBAL_WORKDOC_FILE = workdoc.GLOBAL_FILE;
     if (process.platform === 'darwin') {
@@ -108,13 +118,11 @@ class ClaudeSessionStrategy {
   }
 
   buildHookSettings(convId) {
-    const notifyScript = path
-      .join(__dirname, '..', 'cli', 'notify-hook.js')
+    const notifyScript = resolveUnpackedPath('server', 'cli', 'notify-hook.js')
       .replace(/\\/g, '/');
-    const guardScript = path
-      .join(__dirname, '..', 'cli', 'flow-guard-hook.js')
+    const guardScript = resolveUnpackedPath('server', 'cli', 'flow-guard-hook.js')
       .replace(/\\/g, '/');
-    const nodePath = String(process.execPath || 'node').replace(/\\/g, '/');
+    const nodePath = String(resolveNodeExecutable() || 'node').replace(/\\/g, '/');
     const command = `"${nodePath}" "${notifyScript}" --cli claude --conv "${String(convId)}"`;
     const guardCommand = `"${nodePath}" "${guardScript}" --cli claude --conv "${String(convId)}"`;
     return {

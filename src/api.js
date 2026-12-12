@@ -22,7 +22,10 @@ async function request(url, options = {}) {
     const fallback =
       getLang() === 'en' ? `Request failed (${response.status})` : `请求失败 (${response.status})`;
     const message = (data && data.error) || (typeof data === 'string' ? data : '') || fallback;
-    throw new Error(message);
+    const err = new Error(message);
+    err.status = response.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }
@@ -113,6 +116,17 @@ export const api = {
   getState: () => request('/api/state'),
   getClaude: (recheck = false) => request(`/api/claude${recheck ? '?recheck=1' : ''}`),
   getClis: (recheck = false) => request(`/api/clis${recheck ? '?recheck=1' : ''}`),
+  getSkills: (q = '', refresh = false) => {
+    const params = new URLSearchParams();
+    if (q && String(q).trim()) params.set('q', String(q).trim());
+    if (refresh) params.set('refresh', '1');
+    const qs = params.toString();
+    return request(`/api/skills${qs ? `?${qs}` : ''}`);
+  },
+  syncSkillToLocal: (skillId) =>
+    request('/api/skills/sync-local', { method: 'POST', body: { skillId } }),
+  updateProjectSkills: (skills) =>
+    request('/api/project/skills', { method: 'PATCH', body: { skills } }),
   createNode: (payload) => request('/api/nodes', { method: 'POST', body: payload }),
   updateNode: (id, payload) => request(`/api/nodes/${id}`, { method: 'PATCH', body: payload }),
   deleteNode: (id) => request(`/api/nodes/${id}`, { method: 'DELETE' }),
@@ -230,4 +244,18 @@ export const api = {
   markNotificationRead: (id) => request(`/api/notifications/${id}/read`, { method: 'POST' }),
   dismissNotification: (id) => request(`/api/notifications/${id}`, { method: 'DELETE' }),
   clearNotifications: () => request('/api/notifications', { method: 'DELETE' }),
+  // 项目 / 工作区管理与文件系统浏览
+  listWorkspaces: () => request('/api/workspaces'),
+  openWorkspace: (payload) => request('/api/workspaces/open', { method: 'POST', body: payload }),
+  activateWorkspace: (id, payload = {}) =>
+    request(`/api/workspaces/${encodeURIComponent(id)}/activate`, { method: 'POST', body: payload }),
+  updateWorkspace: (id, payload) =>
+    request(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
+  deleteWorkspace: (id, payload = {}) =>
+    request(`/api/workspaces/${encodeURIComponent(id)}`, { method: 'DELETE', body: payload }),
+  migrateWorkspace: (payload) => request('/api/workspaces/migrate', { method: 'POST', body: payload }),
+  revealWorkspace: (root) => request('/api/workspaces/reveal', { method: 'POST', body: { root } }),
+  listFs: (dirPath = '') =>
+    request(`/api/fs/list${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
+  mkdirFs: (parent, name) => request('/api/fs/mkdir', { method: 'POST', body: { parent, name } }),
 };

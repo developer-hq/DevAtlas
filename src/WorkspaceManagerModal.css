@@ -1,0 +1,743 @@
+/* ---------------- Workspace Manager Modal ---------------- */
+.ws-modal-backdrop {
+  z-index: 210;
+}
+
+.ws-modal {
+  width: min(880px, calc(100vw - 40px));
+  height: min(680px, 88vh);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #2b384d;
+  border-radius: 14px;
+  background: linear-gradient(168deg, rgba(16, 22, 33, 0.98) 0%, rgba(10, 14, 21, 0.98) 100%);
+  box-shadow:
+    0 40px 96px rgba(0, 0, 0, 0.72),
+    0 0 0 1px rgba(232, 180, 95, 0.06) inset;
+  overflow: hidden;
+  position: relative;
+  animation: fadeUp 0.18s ease;
+}
+
+.ws-modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px 13px;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(12, 17, 26, 0.85);
+}
+
+.ws-modal-head h2 {
+  margin: 4px 0 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ws-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 20px 0;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(10, 14, 21, 0.7);
+}
+
+.ws-tab {
+  position: relative;
+  height: 34px;
+  padding: 0 14px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  transition: color 0.15s, border-color 0.15s;
+}
+
+.ws-tab:hover {
+  color: var(--text);
+}
+
+.ws-tab.is-active {
+  color: var(--gold);
+  border-bottom-color: var(--gold);
+}
+
+.ws-tab-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 9px;
+  background: rgba(232, 180, 95, 0.12);
+  color: var(--gold);
+  border: 1px solid rgba(232, 180, 95, 0.25);
+}
+
+.ws-modal-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 16px 20px 20px;
+}
+
+/* ---------------- Tab 1: Workspaces List ---------------- */
+.ws-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.ws-search {
+  flex: 1;
+  min-width: 200px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #080d14;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.ws-search:focus {
+  border-color: rgba(232, 180, 95, 0.65);
+  box-shadow: 0 0 0 3px rgba(232, 180, 95, 0.08);
+}
+
+.ws-filters {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: #0a0f17;
+}
+
+.ws-filter-chip {
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  transition: background 0.14s, color 0.14s;
+}
+
+.ws-filter-chip:hover {
+  color: var(--text);
+}
+
+.ws-filter-chip.is-active {
+  background: rgba(232, 180, 95, 0.16);
+  color: var(--gold);
+}
+
+.ws-quick-btns {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ws-card {
+  --ws-accent: #e8b45f;
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: linear-gradient(160deg, rgba(17, 24, 36, 0.9) 0%, rgba(11, 16, 24, 0.92) 100%);
+  padding: 12px 14px 12px 16px;
+  transition: border-color 0.16s, box-shadow 0.16s, background 0.16s;
+  overflow: hidden;
+}
+
+.ws-card::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--ws-accent);
+  opacity: 0.78;
+}
+
+.ws-card:hover {
+  border-color: #364762;
+  background: linear-gradient(160deg, rgba(20, 29, 43, 0.95) 0%, rgba(13, 18, 28, 0.96) 100%);
+}
+
+.ws-card.is-active {
+  border-color: color-mix(in srgb, var(--ws-accent) 62%, #2b384d);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--ws-accent) 26%, transparent),
+    0 12px 28px rgba(0, 0, 0, 0.35);
+}
+
+.ws-card.is-active::before {
+  opacity: 1;
+  box-shadow: 0 0 12px var(--ws-accent);
+}
+
+.ws-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.ws-card-main {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-card-title-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.ws-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ws-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--ws-accent) 70%, transparent);
+  flex: 0 0 8px;
+}
+
+.ws-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 280px;
+}
+
+.ws-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 4px;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+
+.ws-badge.active {
+  background: rgba(111, 207, 151, 0.16);
+  color: var(--green);
+  border: 1px solid rgba(111, 207, 151, 0.36);
+}
+
+.ws-badge.dot-devatlas {
+  background: rgba(232, 180, 95, 0.12);
+  color: var(--gold);
+  border: 1px solid rgba(232, 180, 95, 0.3);
+}
+
+.ws-badge.git {
+  background: rgba(106, 169, 240, 0.12);
+  color: var(--blue);
+  border: 1px solid rgba(106, 169, 240, 0.3);
+}
+
+.ws-badge.missing {
+  background: rgba(224, 122, 139, 0.14);
+  color: var(--red);
+  border: 1px solid rgba(224, 122, 139, 0.35);
+}
+
+.ws-path {
+  margin-top: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-desc {
+  margin-top: 5px;
+  font-size: 11.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+.ws-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.ws-pin-btn {
+  color: var(--dim);
+}
+
+.ws-pin-btn.is-pinned {
+  color: var(--gold);
+  border-color: rgba(232, 180, 95, 0.42);
+  background: rgba(232, 180, 95, 0.1);
+}
+
+.ws-card-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(35, 45, 61, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ws-stats {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--muted);
+}
+
+.ws-progress-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-progress-bar {
+  width: 68px;
+  height: 4px;
+  border-radius: 4px;
+  background: #1b2535;
+  overflow: hidden;
+}
+
+.ws-progress-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, rgba(232, 180, 95, 0.6), var(--ws-accent));
+  transition: width 0.25s ease;
+}
+
+.ws-last-opened {
+  font-size: 10px;
+  color: var(--dim);
+}
+
+/* Inline Edit inside Workspace Card */
+.ws-inline-edit {
+  margin-top: 10px;
+  padding: 11px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(232, 180, 95, 0.3);
+  background: rgba(8, 13, 20, 0.88);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.ws-inline-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.ws-inline-edit .field {
+  margin: 0;
+}
+
+.ws-inline-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ws-inline-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.ws-empty {
+  padding: 46px 20px;
+  text-align: center;
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  background: rgba(9, 13, 20, 0.5);
+}
+
+.ws-empty strong {
+  display: block;
+  font-size: 13.5px;
+  color: var(--text);
+  margin-bottom: 6px;
+}
+
+.ws-empty p {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--dim);
+}
+
+/* ---------------- Tab 2 & 3: Open / Create & Migrate Forms ---------------- */
+.ws-form-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ws-info-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(232, 180, 95, 0.28);
+  background: rgba(232, 180, 95, 0.06);
+  color: #e4cfa7;
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+
+.ws-info-banner code {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--gold);
+}
+
+.ws-success-banner {
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(111, 207, 151, 0.38);
+  background: rgba(111, 207, 151, 0.1);
+  color: #a9e8c4;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+
+.ws-path-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.ws-path-row input {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.ws-two-col {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+
+.ws-choice-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+  margin-top: 6px;
+}
+
+.ws-choice-card {
+  text-align: left;
+  padding: 11px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--line);
+  background: #0a0f17;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+}
+
+.ws-choice-card:hover {
+  border-color: #364762;
+  background: #0e1521;
+}
+
+.ws-choice-card.is-selected {
+  border-color: rgba(232, 180, 95, 0.65);
+  background: rgba(232, 180, 95, 0.08);
+  box-shadow: 0 0 0 1px rgba(232, 180, 95, 0.2) inset;
+}
+
+.ws-choice-card strong {
+  font-size: 12px;
+  color: var(--text);
+}
+
+.ws-choice-card.is-selected strong {
+  color: var(--gold);
+}
+
+.ws-choice-card span {
+  font-size: 10.5px;
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.ws-form-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* ---------------- Visual Folder Browser Overlay ---------------- */
+.ws-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: rgba(5, 8, 13, 0.78);
+  backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 18px;
+  animation: fadeIn 0.14s ease;
+}
+
+.ws-fs-dialog {
+  width: min(680px, 100%);
+  height: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #2e3d54;
+  border-radius: 12px;
+  background: #0b1018;
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.72);
+  overflow: hidden;
+}
+
+.ws-fs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 15px;
+  border-bottom: 1px solid var(--line-soft);
+  background: #0e141f;
+}
+
+.ws-fs-head h3 {
+  margin: 0;
+  font-size: 13.5px;
+  font-weight: 600;
+}
+
+.ws-fs-roots {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 8px 15px;
+  border-bottom: 1px solid var(--line-soft);
+  background: #090d14;
+}
+
+.ws-fs-root-btn {
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 5px;
+  border: 1px solid var(--line);
+  background: #101723;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.ws-fs-root-btn:hover {
+  border-color: rgba(232, 180, 95, 0.5);
+  color: var(--gold);
+}
+
+.ws-fs-nav {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 15px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.ws-fs-current {
+  flex: 1;
+  min-width: 0;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: #070b11;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-fs-mkdir {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 15px;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(232, 180, 95, 0.05);
+}
+
+.ws-fs-mkdir input {
+  flex: 1;
+  height: 28px;
+  padding: 0 9px;
+  border-radius: 6px;
+  border: 1px solid rgba(232, 180, 95, 0.5);
+  background: #080d14;
+  color: var(--text);
+  font-size: 11.5px;
+  outline: none;
+}
+
+.ws-fs-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ws-fs-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  font-size: 12px;
+  transition: background 0.12s, border-color 0.12s;
+}
+
+.ws-fs-item:hover {
+  background: #141d2b;
+  border-color: #243247;
+}
+
+.ws-fs-item-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-fs-empty {
+  padding: 28px 12px;
+  text-align: center;
+  color: var(--dim);
+  font-size: 11.5px;
+}
+
+.ws-fs-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 15px;
+  border-top: 1px solid var(--line-soft);
+  background: #0d131d;
+}
+
+.ws-fs-foot-path {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--dim);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-fs-foot-btns {
+  display: flex;
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+/* ---------------- Running Terminals Confirm Dialog ---------------- */
+.ws-confirm-dialog {
+  width: min(440px, 100%);
+  border: 1px solid rgba(232, 180, 95, 0.42);
+  border-radius: 12px;
+  background: linear-gradient(165deg, #131b28 0%, #0b1018 100%);
+  box-shadow: 0 28px 70px rgba(0, 0, 0, 0.72);
+  padding: 18px 20px 16px;
+}
+
+.ws-confirm-dialog h3 {
+  margin: 0 0 8px;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--gold);
+}
+
+.ws-confirm-dialog p {
+  margin: 0 0 16px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+.ws-confirm-btns {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+@media (max-width: 680px) {
+  .ws-two-col,
+  .ws-choice-grid,
+  .ws-inline-grid {
+    grid-template-columns: 1fr;
+  }
+}

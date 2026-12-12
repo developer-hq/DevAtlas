@@ -3,6 +3,11 @@ const path = require('path');
 const store = require('../store');
 const workdoc = require('../workdoc');
 const { stripAnsi } = require('../cli/BaseCliProvider');
+const {
+  resolveUnpackedPath,
+  resolveNodeExecutable,
+  usesElectronAsNode,
+} = require('../runtime-paths');
 
 const PROMPT_RE = /← for agents|Ask Codex to do anything|\? for shortcuts|›\s/i;
 const LOADING_RE = /\bloading\b/i;
@@ -69,11 +74,11 @@ class CodexSessionStrategy {
     rest.push('-c', `developer_instructions=${JSON.stringify(devInstructions)}`);
 
     // 会话级 notify hook（agent-turn-complete）。绝不改写 ~/.codex/config.toml。
-    const notifyScript = path
-      .join(__dirname, '..', 'cli', 'notify-hook.js')
+    const nodeExec = resolveNodeExecutable();
+    const notifyScript = resolveUnpackedPath('server', 'cli', 'notify-hook.js')
       .replace(/\\/g, '/');
     const notifyList = [
-      String(process.execPath || 'node').replace(/\\/g, '/'),
+      String(nodeExec || 'node').replace(/\\/g, '/'),
       notifyScript,
       '--cli',
       'codex',
@@ -86,10 +91,13 @@ class CodexSessionStrategy {
     rest.push(...this.mapPermissions(settings));
 
     const useNode = /\.js$/i.test(info.cli);
-    const file = useNode ? process.execPath : info.cli;
+    const file = useNode ? nodeExec : info.cli;
     const args = useNode ? [info.cli, ...rest] : rest;
 
     const env = { ...process.env };
+    if (usesElectronAsNode(nodeExec)) {
+      env.ELECTRON_RUN_AS_NODE = '1';
+    }
     delete env.NO_COLOR;
     env.TERM = 'xterm-256color';
     env.COLORTERM = 'truecolor';

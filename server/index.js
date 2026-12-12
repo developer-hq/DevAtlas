@@ -1,11 +1,13 @@
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+const net = require('net');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
 const express = require('express');
 const { WebSocketServer } = require('ws');
 const store = require('./store');
+const workspaces = require('./workspaces');
 const images = require('./images');
 const claude = require('./claude');
 const { registry, normalizeCliType, isValidCliType } = require('./cli/registry');
@@ -19,11 +21,48 @@ const { createFlowController } = require('./flow');
 const { createTimelineTracker, makeTimelineSnippet } = require('./timeline');
 const naming = require('./naming');
 const summary = require('./summary');
+const skills = require('./skills');
 
-const PORT = Number(process.env.PORT) || 5178;
-const HOST = process.env.HOST || '127.0.0.1';
-const PROD = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
+const DEFAULT_PORT = Number(process.env.PORT) || 5178;
+const DEFAULT_HOST = process.env.HOST || '127.0.0.1';
+const DEFAULT_PROD = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
 const DIST = path.join(store.ROOT, 'dist');
+
+function isPortAvailable(port, host) {
+  return new Promise((resolve) => {
+    const tester = net.createServer();
+    tester.once('error', () => resolve(false));
+    tester.once('listening', () => tester.close(() => resolve(true)));
+    tester.listen(port, host);
+  });
+}
+
+async function resolveListenPort(requestedPort, host, autoPort) {
+  if (requestedPort === 0) return 0;
+  const startPort = Number(requestedPort) || 5178;
+  if (!autoPort) return startPort;
+  for (let candidate = startPort; candidate < startPort + 40; candidate += 1) {
+    if (await isPortAvailable(candidate, host)) return candidate;
+  }
+  return 0;
+}
+
+function revealFolderInOs(dir) {
+  let stat = null;
+  try {
+    stat = fs.statSync(dir);
+  } catch {}
+  if (!stat || !stat.isDirectory()) {
+    throw new Error(`目录不存在：${dir}`);
+  }
+  const cmd =
+    process.platform === 'win32'
+      ? 'explorer.exe'
+      : process.platform === 'darwin'
+        ? 'open'
+        : 'xdg-open';
+  spawn(cmd, [dir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
 
 function log(...args) {
   console.log('[devatlas]', ...args);
@@ -75,21 +114,44 @@ function taskCardInput(value) {
   return card;
 }
 
-async function main() {
+async function startServer(options = {}) {
+  const requestedPort =
+    options.port !== undefined && options.port !== null ? Number(options.port) : DEFAULT_PORT;
+  const HOST = options.host || DEFAULT_HOST;
+  const PROD = options.prod !== undefined ? Boolean(options.prod) : DEFAULT_PROD;
+  const autoPort = Boolean(options.autoPort);
+  const isDesktop = Boolean(options.isDesktop);
+  const onFocusRequest =
+    typeof options.onFocusRequest === 'function' ? options.onFocusRequest : null;
+
+  const initialWorkspace = workspaces.resolveStartupWorkspace({
+    initialRoot: options.initialRoot || null,
+    isDesktop,
+  });
+  store.configureWorkspace({
+    projectRoot: initialWorkspace.root,
+    dataDir: initialWorkspace.dataDir,
+    isDemo: false,
+  });
   store.init();
   syncLanguageEnv();
-  // 启动时清理不再活跃会话的上传目录与过期文件（尽力而为，绝不阻断启动）。
-  try {
-    const activeIds = new Set();
-    for (const node of store.get().nodes || []) {
-      for (const conv of node.conversations || []) {
-        if (conv && conv.id) activeIds.add(String(conv.id));
+
+  function sweepWorkspaceImages() {
+    try {
+      const activeIds = new Set();
+      for (const node of store.get().nodes || []) {
+        for (const conv of node.conversations || []) {
+          if (conv && conv.id) activeIds.add(String(conv.id));
+        }
       }
+      images.sweepExpired(activeIds);
+    } catch (error) {
+      console.error('[images] sweep failed:', error.message);
     }
-    images.sweepExpired(activeIds);
-  } catch (error) {
-    console.error('[images] sweep failed:', error.message);
   }
+
+  // 启动时清理不再活跃会话的上传目录与过期文件（尽力而为，绝不阻断启动）。
+  sweepWorkspaceImages();
   workdoc.ensureAll();
   naming.backfill();
 
@@ -106,16 +168,20 @@ async function main() {
           codex: all.byId.codex,
           shell: all.byId.shell,
           clis: all.list,
-          port: PORT,
+          port: requestedPort,
           root: state.project.root,
           state: store.STATE_FILE,
+          workspace: workspaces.getActiveWorkspace(),
         },
         null,
         2
       )
     );
-    return;
+    return null;
   }
+
+  let boundPort = requestedPort;
+  let boundUrl = `http://${HOST}:${requestedPort}`;
 
   const app = express();
   const server = http.createServer(app);
@@ -300,6 +366,179 @@ async function main() {
     };
   }
 
+  // ---------------- 工作区热切换 ----------------
+  async function openWorkspace(input = {}) {
+    const opts = typeof input === 'string' ? { root: input } : input || {};
+    const {
+      id = null,
+      root = null,
+      name = '',
+      description = '',
+      color = '',
+      createDir = false,
+      createIfMissing = false,
+      initTemplate = 'starter',
+      activate = true,
+      stopRunning = false,
+    } = opts;
+    const shouldCreate = Boolean(createDir || createIfMissing);
+
+    // Register-only mode (activate === false) does not switch the active workspace.
+    if (activate === false && root) {
+      try {
+        const registered = workspaces.openOrRegisterWorkspace({
+          root,
+          name,
+          description,
+          color,
+          createDir: shouldCreate,
+          initTemplate,
+          activate: false,
+        });
+        const created = Boolean(registered._created);
+        const migratedFrom = registered._migratedFrom || null;
+        delete registered._created;
+        delete registered._migratedFrom;
+        return {
+          ok: true,
+          switched: false,
+          created,
+          migratedFrom,
+          workspace: registered,
+          workspaces: workspaces.listWorkspaces(),
+        };
+      } catch (error) {
+        return { ok: false, status: 400, error: error.message || '注册工作区失败' };
+      }
+    }
+
+    const currentActive = workspaces.getActiveWorkspace();
+    let targetExisting = null;
+    if (id) {
+      targetExisting = workspaces.getWorkspace(id);
+      if (!targetExisting) {
+        return { ok: false, status: 404, error: '工作区不存在' };
+      }
+      if (!targetExisting.exists) {
+        return { ok: false, status: 400, error: `工作区目录不存在：${targetExisting.root}` };
+      }
+    } else if (root) {
+      const resolvedRoot = path.resolve(String(root).trim());
+      if (!shouldCreate && (!fs.existsSync(resolvedRoot) || !fs.statSync(resolvedRoot).isDirectory())) {
+        return { ok: false, status: 400, error: `工作区目录不存在：${resolvedRoot}` };
+      }
+      const key = process.platform === 'win32' ? resolvedRoot.toLowerCase() : resolvedRoot;
+      targetExisting =
+        workspaces
+          .listWorkspaces()
+          .find((item) => (process.platform === 'win32' ? item.root.toLowerCase() : item.root) === key) ||
+        null;
+    } else {
+      return { ok: false, status: 400, error: '缺少工作区 id 或目录路径 root' };
+    }
+
+    const sameAsCurrent = Boolean(
+      currentActive &&
+        targetExisting &&
+        currentActive.id === targetExisting.id &&
+        store.DATA_DIR === targetExisting.dataDir
+    );
+
+    if (sameAsCurrent) {
+      const refreshed = workspaces.activateWorkspace(currentActive.id);
+      return {
+        ok: true,
+        switched: false,
+        created: false,
+        migratedFrom: null,
+        workspace: refreshed,
+        workspaces: workspaces.listWorkspaces(),
+        state: store.get(),
+      };
+    }
+
+    const runningCount = pty.runningCount();
+    if (runningCount > 0 && !stopRunning) {
+      return {
+        ok: false,
+        status: 409,
+        requiresConfirm: true,
+        runningCount,
+        error: `当前工作区有 ${runningCount} 个运行中的终端，切换工作区将停止这些终端`,
+      };
+    }
+
+    if (runningCount > 0) {
+      pty.shutdown();
+    }
+
+    handoff?.reset?.();
+    flow?.reset?.();
+    notifications?.clear?.();
+    timeline?.reset?.();
+    workdocJobs.clear();
+
+    store.flushSave();
+
+    let nextWorkspace;
+    let created = false;
+    let migratedFrom = null;
+    try {
+      nextWorkspace = id
+        ? workspaces.activateWorkspace(id)
+        : workspaces.openOrRegisterWorkspace({
+            root,
+            name,
+            description,
+            color,
+            createDir: shouldCreate,
+            initTemplate,
+            activate: true,
+          });
+      if (nextWorkspace) {
+        created = Boolean(nextWorkspace._created);
+        migratedFrom = nextWorkspace._migratedFrom || null;
+        delete nextWorkspace._created;
+        delete nextWorkspace._migratedFrom;
+      }
+    } catch (error) {
+      return { ok: false, status: 400, error: error.message || '打开工作区失败' };
+    }
+
+    store.configureWorkspace({
+      projectRoot: nextWorkspace.root,
+      dataDir: nextWorkspace.dataDir,
+      isDemo: false,
+    });
+    store.init();
+    syncLanguageEnv();
+    sweepWorkspaceImages();
+    workdoc.ensureAll();
+    naming.backfill();
+    timeline.backfillExisting();
+
+    const activeWorkspace = workspaces.getActiveWorkspace();
+    const nextState = store.get();
+    broadcast({ type: 'workspace-switched', workspace: activeWorkspace, state: nextState });
+    broadcast({ type: 'state', state: nextState });
+    broadcast({ type: 'timeline-runs', runs: timeline.listRuns() });
+    broadcast({ type: 'cli-notifications', list: notifications.list() });
+    broadcast({ type: 'flow-state', flowState: flow.getFlowSnapshot() });
+    broadcast({ type: 'handoff-locks', locks: handoff.getLockedState() });
+
+    log(`已切换工作区：${activeWorkspace?.name || nextWorkspace.name} (${nextWorkspace.root})`);
+
+    return {
+      ok: true,
+      switched: true,
+      created,
+      migratedFrom,
+      workspace: activeWorkspace,
+      workspaces: workspaces.listWorkspaces(),
+      state: nextState,
+    };
+  }
+
   // ---------------- REST ----------------
   app.get('/api/health', (req, res) => {
     const all = registry.detectAll(store.get().settings, {
@@ -309,14 +548,212 @@ async function main() {
       ok: true,
       app: 'devatlas',
       version: 1,
+      pid: process.pid,
+      port: boundPort,
+      host: HOST,
+      url: boundUrl,
+      isDesktop,
       prod: PROD,
       lang: store.getLanguage(store.get()),
       root: store.get().project.root,
+      workspace: workspaces.getActiveWorkspace(),
       running: pty.runningCount(),
       claude: claude.detect(),
       clis: all.list,
       hasAnyAiCli: all.hasAnyAiCli,
     });
+  });
+
+  app.post('/api/focus', (req, res) => {
+    try {
+      onFocusRequest?.();
+    } catch (error) {
+      console.error('[focus] callback failed:', error.message);
+    }
+    res.json({ ok: true, isDesktop, url: boundUrl });
+  });
+
+  // ---------------- 多工作区管理与迁移 ----------------
+  app.get('/api/workspaces', (req, res) => {
+    const list = workspaces.listWorkspaces();
+    const activeWorkspace = workspaces.getActiveWorkspace();
+    res.json({
+      ok: true,
+      activeId: activeWorkspace?.id || null,
+      activeRoot: activeWorkspace?.root || store.PROJECT_ROOT,
+      activeWorkspaceId: activeWorkspace?.id || null,
+      activeWorkspace,
+      workspaces: list,
+      runningCount: pty.runningCount(),
+      homeDir: workspaces.getHomeDir(),
+    });
+  });
+
+  app.post(
+    '/api/workspaces/open',
+    asyncRoute(async (req, res) => {
+      const root = asString(req.body?.root, 1000).trim();
+      if (!root) return res.status(400).json({ ok: false, error: '缺少工作区目录路径 root' });
+      const result = await openWorkspace({
+        root,
+        name: asString(req.body?.name, 80).trim(),
+        description: asString(req.body?.description, 400),
+        color: validColor(req.body?.color) || '',
+        createDir: Boolean(req.body?.createDir),
+        createIfMissing: Boolean(req.body?.createIfMissing),
+        initTemplate: req.body?.initTemplate === 'empty' ? 'empty' : 'starter',
+        activate: req.body?.activate !== false,
+        stopRunning: Boolean(req.body?.stopRunning),
+      });
+      if (!result.ok) {
+        return res.status(result.status || 400).json(result);
+      }
+      res.json(result);
+    })
+  );
+
+  app.post(
+    '/api/workspaces/:id/activate',
+    asyncRoute(async (req, res) => {
+      const result = await openWorkspace({
+        id: asString(req.params.id, 120).trim(),
+        stopRunning: Boolean(req.body?.stopRunning),
+      });
+      if (!result.ok) {
+        return res.status(result.status || 400).json(result);
+      }
+      res.json(result);
+    })
+  );
+
+  app.patch('/api/workspaces/:id', (req, res) => {
+    const updated = workspaces.updateWorkspace(asString(req.params.id, 120).trim(), {
+      name: req.body?.name !== undefined ? asString(req.body.name, 80) : undefined,
+      description:
+        req.body?.description !== undefined ? asString(req.body.description, 400) : undefined,
+      color: validColor(req.body?.color),
+      pinned: req.body?.pinned !== undefined ? Boolean(req.body.pinned) : undefined,
+    });
+    if (!updated) return res.status(404).json({ ok: false, error: '工作区不存在' });
+    res.json({ ok: true, workspace: updated, workspaces: workspaces.listWorkspaces() });
+  });
+
+  app.delete('/api/workspaces/:id', (req, res) => {
+    const deleteData =
+      req.query?.deleteData === '1' ||
+      req.query?.deleteData === 'true' ||
+      Boolean(req.body?.deleteData);
+    const result = workspaces.removeWorkspace(asString(req.params.id, 120).trim(), { deleteData });
+    if (!result.ok) {
+      return res.status(result.status || 400).json(result);
+    }
+    res.json({
+      ok: true,
+      deletedData: result.deletedData,
+      activeWorkspaceId: result.activeWorkspaceId,
+      workspaces: workspaces.listWorkspaces(),
+    });
+  });
+
+  app.post(
+    '/api/workspaces/migrate',
+    asyncRoute(async (req, res) => {
+      const targetRoot = asString(req.body?.targetRoot, 1000).trim();
+      if (!targetRoot) {
+        return res.status(400).json({ ok: false, error: '缺少目标工作区目录 targetRoot' });
+      }
+      const switchAfter = req.body?.switchAfter !== false;
+      const stopRunning = Boolean(req.body?.stopRunning);
+      const runningCount = pty.runningCount();
+      if (switchAfter && runningCount > 0 && !stopRunning) {
+        return res.status(409).json({
+          ok: false,
+          requiresConfirm: true,
+          runningCount,
+          error: `当前工作区有 ${runningCount} 个运行中的终端，迁移并切换将停止这些终端`,
+        });
+      }
+
+      store.flushSave();
+
+      let migrated;
+      try {
+        migrated = workspaces.migrateWorkspace({
+          sourceRoot: asString(req.body?.sourceRoot, 1000).trim() || null,
+          targetRoot,
+          name: asString(req.body?.name, 80).trim(),
+          description: asString(req.body?.description, 400),
+          color: validColor(req.body?.color) || '',
+          mode: req.body?.mode === 'full' ? 'full' : 'template',
+          includeWorkdocs: req.body?.includeWorkdocs !== false,
+          createDir: req.body?.createDir !== false,
+        });
+      } catch (error) {
+        return res.status(400).json({ ok: false, error: error.message || '工作区迁移失败' });
+      }
+
+      if (switchAfter) {
+        const switched = await openWorkspace({
+          id: migrated.workspace.id,
+          stopRunning: true,
+        });
+        if (!switched.ok) {
+          return res.status(switched.status || 400).json(switched);
+        }
+        return res.status(201).json({
+          ...migrated,
+          switched: true,
+          workspace: switched.workspace,
+          workspaces: switched.workspaces,
+          state: switched.state,
+        });
+      }
+
+      res.status(201).json({
+        ...migrated,
+        switched: false,
+        workspaces: workspaces.listWorkspaces(),
+      });
+    })
+  );
+
+  app.post('/api/workspaces/reveal', (req, res) => {
+    const id = asString(req.body?.id, 120).trim();
+    let dir = asString(req.body?.root || req.body?.path, 1000).trim();
+    if (id) {
+      const ws = workspaces.getWorkspace(id);
+      if (!ws) return res.status(404).json({ ok: false, error: '工作区不存在' });
+      dir = ws.root;
+    }
+    if (!dir) dir = store.get().project.root;
+    try {
+      revealFolderInOs(dir);
+    } catch (error) {
+      return res.status(400).json({ ok: false, error: error.message });
+    }
+    res.json({ ok: true, dir });
+  });
+
+  // ---------------- 本地目录浏览 ----------------
+  app.get('/api/fs/list', (req, res) => {
+    try {
+      const listing = workspaces.listDirectory(asString(req.query?.path, 1000));
+      res.json({ ok: true, ...listing });
+    } catch (error) {
+      res.status(400).json({ ok: false, error: error.message || '读取目录失败' });
+    }
+  });
+
+  app.post('/api/fs/mkdir', (req, res) => {
+    try {
+      const created = workspaces.createDirectory(
+        asString(req.body?.parent, 1000),
+        asString(req.body?.name, 160)
+      );
+      res.status(201).json(created);
+    } catch (error) {
+      res.status(400).json({ ok: false, error: error.message || '创建目录失败' });
+    }
   });
 
   app.get('/api/state', (req, res) => {
@@ -346,11 +783,74 @@ async function main() {
     });
   });
 
+  // ---------------- 多源 Skill 库（本地 + Claude Code / AGY / Codex / DSH 全局） ----------------
+  app.get('/api/skills', (req, res) => {
+    const state = store.get();
+    const root = state.project?.root || '';
+    const catalog = skills.listSkills({
+      projectRoot: root,
+      query: asString(req.query.q, 160),
+      force: req.query.refresh === '1',
+    });
+    res.json({
+      ...catalog,
+      projectRoot: root,
+      pinnedSkills: state.project?.pinnedSkills || [],
+    });
+  });
+
+  app.post('/api/skills/sync-local', (req, res) => {
+    const skillId = asString(req.body?.skillId, 160).trim();
+    if (!skillId) return res.status(400).json({ error: '缺少 skillId' });
+    const root = store.get().project?.root || '';
+    try {
+      const synced = skills.syncSkillToProjectLocal(skillId, root);
+      const catalog = skills.listSkills({ projectRoot: root, force: true });
+      res.json({
+        ...synced,
+        catalog: {
+          ...catalog,
+          projectRoot: root,
+          pinnedSkills: store.get().project?.pinnedSkills || [],
+        },
+      });
+    } catch (error) {
+      res.status(400).json({ error: error.message || '同步本地 Skill 失败' });
+    }
+  });
+
+  app.patch('/api/project/skills', (req, res) => {
+    if (!Array.isArray(req.body?.skills)) {
+      return res.status(400).json({ error: 'skills 必须为数组' });
+    }
+    const pinnedSkills = store.setProjectSkills(req.body.skills);
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true, pinnedSkills });
+  });
+
   app.post(
     '/api/nodes',
     asyncRoute(async (req, res) => {
       const conversations = Array.isArray(req.body?.conversations)
-        ? req.body.conversations.map((item) => asString(item, 60).trim()).filter(Boolean).slice(0, 3)
+        ? req.body.conversations
+            .map((item) => {
+              if (item && typeof item === 'object') {
+                const title = asString(item.title, 60).trim();
+                return title
+                  ? {
+                      title,
+                      cliType: isValidCliType(item.cliType)
+                        ? normalizeCliType(item.cliType)
+                        : undefined,
+                    }
+                  : null;
+              }
+              const title = asString(item, 60).trim();
+              return title || null;
+            })
+            .filter(Boolean)
+            .slice(0, 6)
         : [];
       const node = store.addNode({
         title:
@@ -359,6 +859,7 @@ async function main() {
         subtitle: asString(req.body?.subtitle, 40),
         color: validColor(req.body?.color),
         cwd: asString(req.body?.cwd, 400),
+        skills: Array.isArray(req.body?.skills) ? skills.normalizeSkillIds(req.body.skills) : [],
         taskCard: taskCardInput(req.body?.taskCard),
         conversations,
         x: Number(req.body?.x) || 0,
@@ -502,6 +1003,9 @@ async function main() {
       }
       const color = validColor(req.body?.color);
       if (color) patch.color = color;
+      if (Array.isArray(req.body?.skills)) {
+        patch.skills = skills.normalizeSkillIds(req.body.skills);
+      }
       if (req.body?.taskCard && typeof req.body.taskCard === 'object') {
         patch.taskCard = {};
         for (const key of ['why', 'discussed', 'steps', 'progress', 'blocker', 'next']) {
@@ -1297,7 +1801,13 @@ async function main() {
     ws.on('pong', () => {
       ws.isAlive = true;
     });
-    ws.send(JSON.stringify({ type: 'welcome', running: pty.runningCount() }));
+    ws.send(
+      JSON.stringify({
+        type: 'welcome',
+        running: pty.runningCount(),
+        workspace: workspaces.getActiveWorkspace(),
+      })
+    );
     // 连接建立即同步通知快照，避免刷新后未读通知丢失。
     try {
       ws.send(JSON.stringify({ type: 'cli-notifications', list: notifications.list() }));
@@ -1396,10 +1906,12 @@ async function main() {
   heartbeat.unref();
 
   // ---------------- Frontend ----------------
+  let viteServer = null;
   if (PROD) {
     if (!fs.existsSync(path.join(DIST, 'index.html'))) {
-      console.error('未找到 dist/index.html，请先运行 npm run build');
-      process.exit(1);
+      const msg = '未找到 dist/index.html，请先运行 npm run build';
+      console.error(msg);
+      throw new Error(msg);
     }
     app.use(express.static(DIST, { index: false, maxAge: '1h' }));
     app.get('*', (req, res) => {
@@ -1407,7 +1919,7 @@ async function main() {
     });
   } else {
     const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
+    viteServer = await createViteServer({
       root: store.ROOT,
       appType: 'spa',
       server: {
@@ -1415,7 +1927,7 @@ async function main() {
         hmr: { server },
       },
     });
-    app.use(vite.middlewares);
+    app.use(viteServer.middlewares);
   }
 
   // eslint-disable-next-line no-unused-vars
@@ -1433,46 +1945,117 @@ async function main() {
     });
   });
 
-  server.on('error', (error) => {
-    if (error.code === 'EADDRINUSE') {
-      console.error(`端口 ${PORT} 已被占用。请关闭占用进程，或设置 PORT 环境变量后重试。`);
-      process.exit(1);
-    }
-    console.error(error);
-    process.exit(1);
+  const targetPort = await resolveListenPort(requestedPort, HOST, autoPort);
+
+  await new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.removeListener('listening', onListening);
+      if (error.code === 'EADDRINUSE') {
+        reject(
+          new Error(
+            `端口 ${targetPort} 已被占用。请关闭占用进程，或设置 PORT 环境变量后重试。`
+          )
+        );
+        return;
+      }
+      reject(error);
+    };
+    const onListening = () => {
+      server.removeListener('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(targetPort, HOST);
   });
 
-  server.listen(PORT, HOST, () => {
-    const state = store.get();
-    const all = registry.detectAll(state.settings, { projectRoot: state.project.root });
-    log(`DevAtlas 已启动：http://${HOST}:${PORT}`);
-    log(`项目目录：${state.project.root}`);
-    for (const cli of all.list) {
-      log(
-        cli.found
-          ? `${cli.label}：${cli.version || 'unknown'} (${cli.cli})`
-          : `${cli.label}：未找到 — ${cli.hint || ''}`
-      );
-    }
-    log(`运行中的终端：${pty.runningCount()} · 模式：${PROD ? 'production' : 'development'}`);
+  const addr = server.address();
+  boundPort = addr && typeof addr === 'object' ? addr.port : targetPort;
+  boundUrl = `http://${HOST}:${boundPort}`;
+  process.env.DEVATLAS_SERVER = boundUrl;
+
+  workspaces.writeDaemonInfo({
+    pid: process.pid,
+    port: boundPort,
+    host: HOST,
+    url: boundUrl,
+    isDesktop,
+    startedAt: new Date().toISOString(),
   });
+
+  const state = store.get();
+  const all = registry.detectAll(state.settings, { projectRoot: state.project.root });
+  log(`DevAtlas 已启动：${boundUrl}`);
+  log(`项目目录：${state.project.root}`);
+  for (const cli of all.list) {
+    log(
+      cli.found
+        ? `${cli.label}：${cli.version || 'unknown'} (${cli.cli})`
+        : `${cli.label}：未找到 — ${cli.hint || ''}`
+    );
+  }
+  log(`运行中的终端：${pty.runningCount()} · 模式：${PROD ? 'production' : 'development'}`);
 
   let closing = false;
-  function shutdown(signal) {
+  async function shutdown(signal = 'SHUTDOWN', { exitProcess = false } = {}) {
     if (closing) return;
     closing = true;
     log(`收到 ${signal}，正在关闭终端…`);
+    clearInterval(heartbeat);
     handoff?.stop();
     flow?.stop();
     pty.shutdown();
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 1500).unref();
+    store.flushSave();
+    workspaces.clearDaemonInfo(process.pid);
+    for (const ws of wss.clients) {
+      try {
+        ws.terminate();
+      } catch {}
+    }
+    if (viteServer) {
+      try {
+        await viteServer.close();
+      } catch {}
+    }
+    await new Promise((resolve) => {
+      const fallback = setTimeout(resolve, 1500);
+      fallback.unref?.();
+      try {
+        server.close(() => {
+          clearTimeout(fallback);
+          resolve();
+        });
+      } catch {
+        clearTimeout(fallback);
+        resolve();
+      }
+    });
+    if (exitProcess) process.exit(0);
   }
-  process.on('SIGINT', () => shutdown('SIGINT'));
-  process.on('SIGTERM', () => shutdown('SIGTERM'));
+
+  return {
+    app,
+    server,
+    port: boundPort,
+    host: HOST,
+    url: boundUrl,
+    openWorkspace,
+    getRunningCount: () => pty.runningCount(),
+    shutdown,
+  };
 }
 
-main().catch((error) => {
-  console.error('[devatlas] 启动失败：', error);
-  process.exit(1);
-});
+module.exports = { startServer };
+
+if (require.main === module) {
+  startServer({ autoPort: !process.env.PORT })
+    .then((handle) => {
+      if (!handle) return;
+      process.on('SIGINT', () => handle.shutdown('SIGINT', { exitProcess: true }));
+      process.on('SIGTERM', () => handle.shutdown('SIGTERM', { exitProcess: true }));
+    })
+    .catch((error) => {
+      console.error('[devatlas] 启动失败：', error.message || error);
+      process.exit(1);
+    });
+}

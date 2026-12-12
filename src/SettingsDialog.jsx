@@ -13,7 +13,15 @@ const PROJECT_PLACEHOLDER = IS_MAC ? '/Users/you/Projects/my-app' : 'C:\\path\\t
 
 const MODE_KEYS = ['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'];
 
-export default function SettingsDialog({ open, state, claude, onClose, onSaved, onClaudeChange }) {
+export default function SettingsDialog({
+  open,
+  state,
+  claude,
+  onClose,
+  onSaved,
+  onClaudeChange,
+  onOpenWorkspaces,
+}) {
   const { t, lang, setLang } = useI18n();
   const [form, setForm] = useState(null);
   const [saving, setSaving] = useState(false);
@@ -211,7 +219,21 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
           </section>
 
           <section className="form-section">
-            <h3>{lang === 'en' ? 'Project' : '项目'}</h3>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 10 }}>
+              <h3 style={{ margin: 0 }}>{lang === 'en' ? 'Project' : '项目'}</h3>
+              {onOpenWorkspaces && (
+                <button
+                  type="button"
+                  className="btn tiny"
+                  onClick={() => {
+                    onClose();
+                    onOpenWorkspaces();
+                  }}
+                >
+                  ▦ {t('settings.manageWorkspaces')}
+                </button>
+              )}
+            </div>
             <label className="field">
               <span>{t('settings.projectRoot')}</span>
               <input
@@ -228,11 +250,19 @@ export default function SettingsDialog({ open, state, claude, onClose, onSaved, 
             <div className="info-grid">
               <div>
                 <span>state.json</span>
-                <code>data/state.json</code>
+                <code>
+                  {state.project?.dataDir
+                    ? `${state.project.dataDir}/state.json`
+                    : '.devatlas/state.json'}
+                </code>
               </div>
               <div>
                 <span>{lang === 'en' ? 'Terminal logs' : '终端日志'}</span>
-                <code>data/logs/*.log</code>
+                <code>
+                  {state.project?.dataDir
+                    ? `${state.project.dataDir}/logs/*.log`
+                    : '.devatlas/logs/*.log'}
+                </code>
               </div>
             </div>
           </section>

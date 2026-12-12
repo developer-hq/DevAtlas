@@ -106,14 +106,14 @@ function createFlowController(options = {}) {
       },
     };
 
-  const dataDir = (() => {
+  function getDataDir() {
     if (storeRef.DATA_DIR) return storeRef.DATA_DIR;
     try {
       return path.join(storeRef.ROOT || process.cwd(), 'data');
     } catch {
       return path.join(process.cwd(), 'data');
     }
-  })();
+  }
 
   function isEnglish() {
     try {
@@ -478,7 +478,7 @@ function createFlowController(options = {}) {
       createdAt: nowIso(),
     };
     try {
-      const dir = path.join(dataDir, 'a2a');
+      const dir = path.join(getDataDir(), 'a2a');
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(
         path.join(dir, `${a2aMessageId}.json`),
@@ -1245,6 +1245,19 @@ function createFlowController(options = {}) {
     return cleanupConv(convId, { markActiveBlocked: true });
   }
 
+  function reset() {
+    for (const active of activeByTarget.values()) {
+      if (active && active.timer) clearTimeout(active.timer);
+    }
+    busyConvs.clear();
+    completedTurns.clear();
+    activeByTarget.clear();
+    queues.clear();
+    pausedTargets.clear();
+    guards.clear();
+    recentTurnFingerprints.clear();
+  }
+
   function stop() {
     for (const active of activeByTarget.values()) {
       if (active && active.timer) clearTimeout(active.timer);
@@ -1332,6 +1345,7 @@ function createFlowController(options = {}) {
     // 清理
     onSessionReset,
     onConvDeleted,
+    reset,
     stop,
     // 查询
     getFlowSnapshot,

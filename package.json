@@ -1,9 +1,11 @@
 {
   "name": "devatlas",
   "private": true,
-  "version": "1.0.0",
+  "version": "1.1.0",
+  "author": "DevAtlas",
   "license": "MIT",
   "description": "DevAtlas · infinite-canvas project control surface for orchestrating Claude Code terminals",
+  "main": "electron/main.js",
   "bin": {
     "devatlas": "bin/devatlas.js"
   },
@@ -13,7 +15,14 @@
     "serve": "node server/index.js --prod",
     "board": "node bin/devatlas.js",
     "init-board": "node bin/devatlas.js init",
-    "build": "vite build"
+    "build": "vite build",
+    "icons": "node scripts/generate-icons.js",
+    "electron:dev": "node scripts/dev-electron.js",
+    "electron:start": "npm run build && electron .",
+    "dist:dir": "npm run icons && npm run build && electron-builder --dir",
+    "dist:win": "npm run icons && npm run build && electron-builder --win",
+    "dist:mac": "npm run icons && npm run build && electron-builder --mac",
+    "dist:all": "npm run icons && npm run build && electron-builder --mac --win"
   },
   "dependencies": {
     "@xterm/addon-fit": "^0.10.0",
@@ -27,6 +36,8 @@
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^33.2.0",
+    "electron-builder": "^25.1.8",
     "playwright-core": "^1.49.1",
     "vite": "^5.4.11"
   }

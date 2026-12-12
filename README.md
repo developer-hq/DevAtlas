@@ -340,6 +340,22 @@ It covers the 5-node `1 → 3 → 1` concurrent DAG, zero-conflict function slic
 <a id="quick-start"></a>
 ## Quick Start
 
+### Desktop App & Single-Service `.devatlas/` Workspaces
+
+DevAtlas ships as a native **macOS (`arm64` / `x64` `.dmg` & `.zip`)** and **Windows (`x64` NSIS `.exe` & `.zip`)** Electron desktop application via GitHub Releases (tagged `v*`).
+
+- **Single-service workspace management:** One local backend serves all your projects. Click the top-bar workspace switcher (or press `Ctrl/Cmd + Shift + O`) to **open**, **create**, **pin**, **switch**, or **migrate** (`template` or `full`) workspaces. Every workspace keeps all its data self-contained in `<project>/.devatlas/` (`state.json`, `board.json`, `workdocs/`, `context/`, `logs/`).
+- **macOS unsigned release note:** If Gatekeeper blocks an unsigned build after moving `DevAtlas.app` to `/Applications`, run `xattr -cr /Applications/DevAtlas.app` once.
+- **Run or package the Desktop App locally:**
+  ```bash
+  npm install
+  npm run electron:dev      # Launch Electron against live Vite + Express dev server
+  npm run electron:start    # Build frontend and launch Electron in production mode
+  npm run dist:mac          # Package macOS .dmg / .zip into release/
+  npm run dist:win          # Package Windows NSIS .exe / .zip into release/
+  npm run dist:dir          # Unpacked directory build for local verification
+  ```
+
 ### Option 1: Local Dev / Production Server
 
 ```bash

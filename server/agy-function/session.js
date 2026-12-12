@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const store = require('../store');
+const skills = require('../skills');
 const {
   stripAnsi,
   cleanText,
@@ -9,6 +10,11 @@ const {
 } = require('../cli/BaseCliProvider');
 const { AgyDetector, agyHome } = require('./detector');
 const { AgyTranscriptStore } = require('./transcript');
+const {
+  resolveUnpackedPath,
+  resolveNodeExecutable,
+  usesElectronAsNode,
+} = require('../runtime-paths');
 
 const TITLE_MARKER_RE =
   /\x1b\][02];DEVATLAS_AGY\|([^|\x07\x1b]*)\|([^|\x07\x1b]*)\|([^|\x07\x1b]*)(?:\x07|\x1b\\)/g;
@@ -50,9 +56,44 @@ class AgySessionStrategy {
     return path.join(store.CONTEXT_DIR, String(conv?.id || ''));
   }
 
+  stageMountedSkills(ctxDir, node, cwd) {
+    const skillsStageRoot = path.join(ctxDir, '.agents', 'skills');
+    try {
+      fs.rmSync(skillsStageRoot, { recursive: true, force: true });
+    } catch {}
+    const selectors = Array.isArray(node?.skills) ? node.skills : [];
+    if (!selectors.length) return [];
+    const resolved = skills.resolveNodeSkills(selectors, { projectRoot: cwd });
+    const valid = resolved.filter((s) => !s.missing && s.skillDir && fs.existsSync(s.skillDir));
+    if (!valid.length) return [];
+    fs.mkdirSync(skillsStageRoot, { recursive: true });
+    const staged = [];
+    for (const item of valid) {
+      const folder = String(item.folderName || item.name || '').replace(/[\\/:*?"<>|]/g, '_');
+      if (!folder) continue;
+      const dst = path.join(skillsStageRoot, folder);
+      if (fs.existsSync(dst)) continue;
+      try {
+        fs.symlinkSync(
+          path.resolve(item.skillDir),
+          dst,
+          process.platform === 'win32' ? 'junction' : 'dir'
+        );
+        staged.push(item.id);
+      } catch {
+        try {
+          fs.cpSync(path.resolve(item.skillDir), dst, { recursive: true });
+          staged.push(item.id);
+        } catch {}
+      }
+    }
+    return staged;
+  }
+
   buildSessionSettings({ conv, cwd, settings = {} }) {
     const ctxDir = this.contextDir(conv);
-    const bridgeFile = path.join(__dirname, 'title-bridge.js');
+    const bridgeFile = resolveUnpackedPath('server', 'agy-function', 'title-bridge.js');
+    const nodeExec = resolveNodeExecutable();
     const sessionSettings = {
       altScreenMode: 'never',
       clearScrollbackOnResize: false,
@@ -61,7 +102,7 @@ class AgySessionStrategy {
       title: {
         type: 'command',
         enabled: true,
-        command: `"${process.execPath}" "${bridgeFile}" "${conv?.id || ''}"`,
+        command: `"${nodeExec}" "${bridgeFile}" "${conv?.id || ''}"`,
       },
       permissions: {
         deny: [
@@ -106,6 +147,7 @@ class AgySessionStrategy {
     const settingsFile = path.join(ctxDir, 'session-settings.json');
     const sessionSettings = this.buildSessionSettings({ conv, cwd, settings });
     fs.writeFileSync(settingsFile, JSON.stringify(sessionSettings, null, 2), 'utf8');
+    const stagedSkills = this.stageMountedSkills(ctxDir, node, cwd);
 
     const args = [];
     if (resume && conv?.sessionId) {
@@ -133,6 +175,9 @@ class AgySessionStrategy {
       COLORTERM: 'truecolor',
       FORCE_COLOR: '1',
     };
+    if (usesElectronAsNode(resolveNodeExecutable())) {
+      env.ELECTRON_RUN_AS_NODE = '1';
+    }
     delete env.NO_COLOR;
     env.DEVATLAS_SERVER =
       process.env.DEVATLAS_SERVER ||
@@ -140,6 +185,7 @@ class AgySessionStrategy {
     env.DEVATLAS_CONV_ID = String(conv?.id || '');
     env.DEVATLAS_CLI_TYPE = 'agy';
     env.DEVATLAS_NODE_ID = node?.id ? String(node.id) : '';
+    env.DEVATLAS_NODE_SKILLS = JSON.stringify(Array.isArray(node?.skills) ? node.skills : []);
     env.DEVATLAS_WORKDOC_FILE = path.join(store.DATA_DIR, node?.workdoc || '');
     try {
       env.DEVATLAS_GLOBAL_WORKDOC_FILE = require('../workdoc').GLOBAL_FILE;
@@ -171,6 +217,7 @@ class AgySessionStrategy {
         agentsFile,
         snapshotFile,
         sessionSettings,
+        stagedSkills,
       },
     };
   }

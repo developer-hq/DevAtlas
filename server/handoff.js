@@ -731,6 +731,14 @@ function createHandoffManager(options = {}) {
     return result;
   }
 
+  function reset() {
+    for (const lock of activeLocks.values()) {
+      if (lock && lock.timer) clearTimeout(lock.timer);
+    }
+    activeLocks.clear();
+    transcriptCache.clear();
+  }
+
   return {
     deliverPendingLinks,
     onConvRunning,
@@ -740,6 +748,7 @@ function createHandoffManager(options = {}) {
     verifyAllLockedLinks,
     startPeriodicVerify,
     onSessionReset,
+    reset,
     stop,
     // 仅供调试/测试观察内部状态。
     _activeLocks: activeLocks,

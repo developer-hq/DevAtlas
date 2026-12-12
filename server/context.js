@@ -2,7 +2,9 @@ const fs = require('fs');
 const path = require('path');
 const store = require('./store');
 const workdoc = require('./workdoc');
+const skills = require('./skills');
 const { registry } = require('./cli/registry');
+const { isElectronRuntime, resolveNodeExecutable, resolveUnpackedPath } = require('./runtime-paths');
 
 const MAX_CONTEXT = 16000;
 
@@ -16,10 +18,11 @@ function cliLabel(conv) {
 }
 
 function workdocCommands(node) {
-  const cli = path.join(store.ROOT, 'bin', 'workdoc.js');
+  const cli = resolveUnpackedPath('bin', 'workdoc.js');
+  const runner = isElectronRuntime() ? `"${resolveNodeExecutable()}"` : 'node';
   return {
-    task: `node "${cli}"`,
-    global: `node "${cli}" global`,
+    task: `${runner} "${cli}"`,
+    global: `${runner} "${cli}" global`,
   };
 }
 
@@ -86,6 +89,37 @@ function upstreamNodes(state, node) {
   return result;
 }
 
+function buildSkillsLines(node, root, en = false) {
+  const selectors = Array.isArray(node?.skills) ? node.skills : [];
+  if (!selectors.length) return [];
+  const mounted = skills.resolveNodeSkills(selectors, { projectRoot: root });
+  if (!mounted.length) return [];
+  if (en) {
+    return [
+      '## Mounted Skills for This Task Card (Mandatory — Scope-Isolated)',
+      'This task card explicitly loads ONLY the specialized skills below. Before executing, you MUST read each `SKILL.md` file and follow its rules strictly (ignore unrelated unmounted skills):',
+      ...mounted.map((item) => {
+        const loc = item.skillFile
+          ? ` (path: \`${item.skillFile}\`)`
+          : ' (SKILL.md not found locally — check name)';
+        const desc = item.description ? ` — ${short(item.description, 160)}` : '';
+        return `- **${item.name}** [${item.sourceShort || item.source}]${loc}${desc}`;
+      }),
+    ];
+  }
+  return [
+    '## 本任务卡专属挂载 Skills（强制加载 · 仅聚焦本卡职责）',
+    '当前任务卡已精确绑定以下专属 Skill。开始工作前**必须先用文件读取工具完整阅读对应 `SKILL.md`**，严格按其规范执行（未挂载到本卡的其他无关 Skill 无需加载）：',
+    ...mounted.map((item) => {
+      const loc = item.skillFile
+        ? `（路径：\`${item.skillFile}\`）`
+        : '（未在本地找到 SKILL.md，请按名称核对）';
+      const desc = item.description ? ` — ${short(item.description, 160)}` : '';
+      return `- **${item.name}** [${item.sourceShort || item.source}]${loc}${desc}`;
+    }),
+  ];
+}
+
 function buildContext(node, conv) {
   const state = store.get();
   const en = store.getLanguage(state) === 'en';
@@ -144,6 +178,7 @@ function buildContext(node, conv) {
         `- Title: ${node.title}${node.subtitle ? ` (${node.subtitle})` : ''}`,
         `- Progress: ${card.percent || 0}%`,
         ...taskLines,
+        ...buildSkillsLines(node, root, true),
         ...(upstreams.length
           ? [
               '## Upstream Task Groups (Reference Only — Do Not Modify Outside Scope)',
@@ -173,6 +208,7 @@ function buildContext(node, conv) {
         `- 标题：${node.title}${node.subtitle ? `（${node.subtitle}）` : ''}`,
         `- 进度：${card.percent || 0}%`,
         ...taskLines,
+        ...buildSkillsLines(node, root, false),
         ...(upstreams.length
           ? [
               '## 上游任务组（连线参考，勿越权修改）',
@@ -203,12 +239,14 @@ function buildMinimalContext(node, conv) {
   const state = store.get();
   const en = store.getLanguage(state) === 'en';
   const cwd = node.cwd ? path.resolve(state.project.root, node.cwd) : state.project.root;
+  const skillLines = buildSkillsLines(node, state.project.root, en);
   if (en) {
     return [
       `You are a ${cliLabel(conv)} child session in the DevAtlas multi-conv canvas.`,
       `- Project: ${state.project.name} (${cwd})`,
       `- Chat: ${conv.title}${conv.sessionId ? ` (session: ${conv.sessionId})` : ''}`,
       '- Focus on the link handoff or the task directly assigned by the user; keep all changes inside the project root.',
+      ...skillLines,
     ].join('\n');
   }
   return [
@@ -216,6 +254,7 @@ function buildMinimalContext(node, conv) {
     `- 项目：${state.project.name}（${cwd}）`,
     `- 对话：${conv.title}${conv.sessionId ? `（session: ${conv.sessionId}）` : ''}`,
     '- 聚焦处理连线交接或用户直接指派的问题，所有改动限制在项目根目录内。',
+    ...skillLines,
   ].join('\n');
 }
 

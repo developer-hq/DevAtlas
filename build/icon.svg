@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 64 64">
+  <defs>
+    <radialGradient id="obsidianGlow" cx="30%" cy="28%" r="72%">
+      <stop offset="0%" stop-color="#1d222f"/>
+      <stop offset="100%" stop-color="#0d1118"/>
+    </radialGradient>
+    <linearGradient id="amberTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#f2c26d"/>
+      <stop offset="100%" stop-color="#dca24a"/>
+    </linearGradient>
+    <linearGradient id="emeraldTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7cdba4"/>
+      <stop offset="100%" stop-color="#5ec088"/>
+    </linearGradient>
+    <linearGradient id="skyTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#79b5f7"/>
+      <stop offset="100%" stop-color="#5999e2"/>
+    </linearGradient>
+    <linearGradient id="roseTile" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#eb8899"/>
+      <stop offset="100%" stop-color="#d26a7c"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="13.5" fill="url(#obsidianGlow)" stroke="#2e384b" stroke-width="1.1"/>
+  <rect x="28" y="18.4" width="8" height="2.2" rx="0.6" fill="#e8b45f" fill-opacity="0.45"/>
+  <rect x="28" y="43.4" width="8" height="2.2" rx="0.6" fill="#6aa9f0" fill-opacity="0.4"/>
+  <rect x="18.4" y="28" width="2.2" height="8" rx="0.6" fill="#e8b45f" fill-opacity="0.38"/>
+  <rect x="43.4" y="28" width="2.2" height="8" rx="0.6" fill="#6fcf97" fill-opacity="0.4"/>
+  <rect x="10" y="10" width="19" height="19" rx="4" fill="url(#amberTile)"/>
+  <rect x="35" y="10" width="19" height="19" rx="4" fill="url(#emeraldTile)"/>
+  <rect x="10" y="35" width="19" height="19" rx="4" fill="url(#skyTile)"/>
+  <rect x="35" y="35" width="19" height="19" rx="4" fill="url(#roseTile)"/>
+</svg>

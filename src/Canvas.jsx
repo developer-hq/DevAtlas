@@ -86,6 +86,9 @@ export default function Canvas({
   onOpenWorkdoc,
   onOpenGlobalWorkdoc,
   onAIGenerate,
+  skillCatalog,
+  onOpenSkillPicker,
+  onRemoveNodeSkill,
   notifications,
   notifOpen,
   onToggleNotifOpen,
@@ -222,12 +225,15 @@ export default function Canvas({
         onDeleteNode,
         onDuplicateNode,
         onOpenWorkdoc,
+        onOpenSkillPicker,
+        onRemoveNodeSkill,
+        skillCatalog,
         onConvContextMenu: openConvMenu,
         connectedConvIds,
       },
       draggable: true,
     }),
-    [activeConvId, clis, connectedConvIds, onAddConversation, onDeleteConversation, onDeleteNode, onDuplicateNode, onOpenConv, onOpenWorkdoc, onSelectCli, onSelectNode, openConvMenu, selectedCli, selectedNodeId]
+    [activeConvId, clis, connectedConvIds, onAddConversation, onDeleteConversation, onDeleteNode, onDuplicateNode, onOpenConv, onOpenSkillPicker, onOpenWorkdoc, onRemoveNodeSkill, onSelectCli, onSelectNode, openConvMenu, selectedCli, selectedNodeId, skillCatalog]
   );
 
   useEffect(() => {
@@ -1040,6 +1046,15 @@ export default function Canvas({
                   }}
                 >
                   {t('node.menu.openWorkdoc')}
+                </button>
+                <button
+                  className="accent"
+                  onClick={() => {
+                    setMenu(null);
+                    onOpenSkillPicker?.(menuNode.id);
+                  }}
+                >
+                  {isEn ? '🧩 Configure Card Skills' : '🧩 配置本卡加载 Skills'}
                 </button>
                 <button
                   onClick={() => {

@@ -3,6 +3,7 @@ import { Handle, Position, useUpdateNodeInternals } from '@xyflow/react';
 import { CLI_OPTIONS, cliMeta, cliOptionLabel } from './api.js';
 import { activityOf, formatActivity, isLive, statusMeta } from './status.js';
 import { FirstMessageBubble, useFirstMessageTip } from './FirstMessageTip.jsx';
+import { resolveMountedSkills } from './SkillLibraryPanel.jsx';
 import { useI18n } from './i18n.js';
 
 // 复杂对话（自身 + 子 CC）的聚合状态：优先展示最需要用户注意的状态。
@@ -63,6 +64,10 @@ export default function NodeCard({ data }) {
     [conversations]
   );
   const connectedConvIds = data.connectedConvIds;
+  const mountedSkills = useMemo(
+    () => resolveMountedSkills(node.skills, data.skillCatalog),
+    [node.skills, data.skillCatalog]
+  );
 
   const measurePins = useCallback(() => {
     const card = cardRef.current;
@@ -95,7 +100,7 @@ export default function NodeCard({ data }) {
 
   useLayoutEffect(() => {
     measurePins();
-  }, [measurePins, conversations.length]);
+  }, [measurePins, conversations.length, mountedSkills.length]);
 
   useLayoutEffect(() => {
     const card = cardRef.current;
@@ -191,6 +196,52 @@ export default function NodeCard({ data }) {
         <div className="task-next" title={node.taskCard?.next || ''}>
           {t('node.nextPrefix', { title: node.taskCard?.next || t('node.nextPlaceholder') })}
         </div>
+      </div>
+
+      <div className="node-skills-bar nodrag" data-testid="node-skills-bar">
+        <div className="node-skills-list">
+          {mountedSkills.length === 0 ? (
+            <span className="node-skills-empty">
+              {isEn ? 'No custom skills' : '未挂载专属 Skill'}
+            </span>
+          ) : (
+            mountedSkills.map((item) => (
+              <span
+                key={item.selector}
+                className="node-skill-pill"
+                style={{ '--skill-color': item.color }}
+                title={`${item.name} [${item.sourceShort}]${item.description ? `\n${item.description}` : ''}${item.skillFile ? `\n${item.skillFile}` : ''}`}
+              >
+                <i className="node-skill-dot" />
+                <span className="node-skill-name">{item.name}</span>
+                <button
+                  type="button"
+                  className="node-skill-remove nodrag"
+                  title={isEn ? `Unload ${item.name}` : `卸载 ${item.name}`}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    data.onRemoveNodeSkill?.(node.id, item.selector);
+                  }}
+                >
+                  ×
+                </button>
+              </span>
+            ))
+          )}
+        </div>
+        <button
+          type="button"
+          className="node-skill-add nodrag"
+          title={isEn ? 'Select skills for this task card' : '为当前任务卡选择加载的专属 Skill'}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => {
+            event.stopPropagation();
+            data.onOpenSkillPicker?.(node.id);
+          }}
+        >
+          + Skill
+        </button>
       </div>
 
       <div className="conv-list nowheel" ref={listRef} onScroll={measurePins}>

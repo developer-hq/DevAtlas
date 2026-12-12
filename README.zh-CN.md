@@ -340,6 +340,22 @@ DevAtlas 是一个 **100% 本地、直驱原生 CLI 的流程控制面**。它�
 <a id="quick-start-zh"></a>
 ## 快速开始
 
+### 桌面端应用与单服务 `.devatlas/` 工作区管理
+
+DevAtlas 提供原生 **macOS（`arm64` / `x64` `.dmg` 与 `.zip`）** 和 **Windows（`x64` NSIS `.exe` 与 `.zip`）** Electron 桌面客户端，推送 `v*` 标签即可通过 GitHub Actions 自动构建并发布 Release。
+
+- **单服务多工作区管理：** 单个本地服务统一管理所有项目。点击顶栏工作区切换器（或按 `Ctrl/Cmd + Shift + O`）即可**打开文件夹、新建工作区、置顶切换**，或将现有工作区按 **`template`（仅拓扑与文档）/ `full`（完整迁移）** 模式迁移到其他项目。每个工作区的全部数据独立存放在 `<项目>/.devatlas/` 中（`state.json`、`board.json`、`workdocs/`、`context/`、`logs/`）。
+- **macOS 未签名包提示：** 若下载的是未配置公证签名的版本，将 `DevAtlas.app` 拖入 `/Applications` 后执行一次 `xattr -cr /Applications/DevAtlas.app` 即可打开。
+- **本地开发与打包桌面端：**
+  ```bash
+  npm install
+  npm run electron:dev      # 以开发模式启动 Electron（直连 Vite + Express）
+  npm run electron:start    # 构建前端并以生产模式启动 Electron
+  npm run dist:mac          # 打包 macOS .dmg / .zip 到 release/
+  npm run dist:win          # 打包 Windows NSIS .exe / .zip 到 release/
+  npm run dist:dir          # 生成未封装目录版用于本地联调验证
+  ```
+
 ### 方式一：本地开发 / 生产运行
 
 ```bash

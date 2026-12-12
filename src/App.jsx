@@ -9,6 +9,8 @@ import WorkdocModal from './WorkdocModal.jsx';
 import NotificationModal from './NotificationModal.jsx';
 import CliSetupSuggestionModal from './CliSetupSuggestionModal.jsx';
 import RoadmapDrawer, { isRunLive } from './RoadmapDrawer.jsx';
+import { SkillLibraryModal, toggleSkillSelector } from './SkillLibraryPanel.jsx';
+import WorkspaceManagerModal from './WorkspaceManagerModal.jsx';
 import { api, cliMeta, isValidCliType } from './api.js';
 import { isLive } from './status.js';
 import { getLang, normalizeLang, t as tGlobal, useI18n } from './i18n.js';
@@ -217,6 +219,22 @@ export default function App() {
   const [docNodeId, setDocNodeId] = useState(null);
   const [docData, setDocData] = useState(null);
   const [docBusy, setDocBusy] = useState(false);
+  const [skillCatalog, setSkillCatalog] = useState(null);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [skillModal, setSkillModal] = useState({ open: false, targetNodeId: null, query: '' });
+  const [workspaceData, setWorkspaceData] = useState({
+    activeId: '',
+    activeRoot: '',
+    workspaces: [],
+    runningCount: 0,
+  });
+  const [workspacesLoading, setWorkspacesLoading] = useState(false);
+  const [wsModal, setWsModal] = useState({ open: false, tab: 'list' });
+  const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
+  const [wsConfirmStop, setWsConfirmStop] = useState(null);
+  const [wsConfirmBusy, setWsConfirmBusy] = useState(false);
+  const wsPopoverRef = useRef(null);
+  const lastWsToastRef = useRef({ key: '', at: 0 });
   const toastTimer = useRef(null);
   const clipboardRef = useRef(null);
   // 语言同步：URL ?lang= 永远优先；用户手动切换过就不再被项目设置覆盖。
@@ -232,22 +250,43 @@ export default function App() {
     toastTimer.current = window.setTimeout(() => setToast(null), 4200);
   }, []);
 
+  const refreshWorkspaces = useCallback(async () => {
+    setWorkspacesLoading(true);
+    try {
+      const wsInfo = await api.listWorkspaces();
+      if (wsInfo && Array.isArray(wsInfo.workspaces)) {
+        setWorkspaceData(wsInfo);
+      }
+    } catch {
+      // 工作区接口尚未就绪时静默忽略，不阻塞主画布。
+    } finally {
+      setWorkspacesLoading(false);
+    }
+  }, []);
+
   const refresh = useCallback(async () => {
     try {
-      const [next, info, cliInfo, notifInfo, flowInfo, timelineInfo] = await Promise.all([
-        api.getState(),
-        api.getClaude(),
-        // CLI 探测端点可能尚未上线，不应阻塞主状态加载。
-        api.getClis().catch(() => null),
-        // 通知接口同样可能尚未上线，缺失时按空列表处理。
-        api.getNotifications().catch(() => ({ list: [] })),
-        // 流控遥测接口同样可能尚未上线，缺失时保持 null（全部按未激活渲染）。
-        api.getFlowState().catch(() => null),
-        // 时间轴接口可能先于后端上线：失败时保留当前记录，不影响主界面。
-        api.getTimeline().catch(() => null),
-      ]);
+      const [next, info, cliInfo, notifInfo, flowInfo, timelineInfo, skillsInfo, wsInfo] =
+        await Promise.all([
+          api.getState(),
+          api.getClaude(),
+          // CLI 探测端点可能尚未上线，不应阻塞主状态加载。
+          api.getClis().catch(() => null),
+          // 通知接口同样可能尚未上线，缺失时按空列表处理。
+          api.getNotifications().catch(() => ({ list: [] })),
+          // 流控遥测接口同样可能尚未上线，缺失时保持 null（全部按未激活渲染）。
+          api.getFlowState().catch(() => null),
+          // 时间轴接口可能先于后端上线：失败时保留当前记录，不影响主界面。
+          api.getTimeline().catch(() => null),
+          // 多源 Skill 库（本地 + Claude Code / AGY / Codex / DSH 全局）。
+          api.getSkills().catch(() => null),
+          // 项目 / 工作区列表。
+          api.listWorkspaces().catch(() => null),
+        ]);
       setState(next);
       setClaude(info);
+      if (skillsInfo && skillsInfo.ok) setSkillCatalog(skillsInfo);
+      if (wsInfo && Array.isArray(wsInfo.workspaces)) setWorkspaceData(wsInfo);
       const nextClis = normalizeClis(cliInfo);
       if (nextClis) setClis(nextClis);
       if (Array.isArray(notifInfo)) setNotifications(notifInfo);
@@ -366,6 +405,125 @@ export default function App() {
     }
   }, [notify]);
 
+  const applyWorkspaceSwitch = useCallback(
+    ({ workspace, state: nextState } = {}) => {
+      if (nextState) {
+        setState(nextState);
+        if (Array.isArray(nextState.timelineRuns)) setTimelineRuns(nextState.timelineRuns);
+      }
+      setSelectedNodeId(null);
+      setActiveConvId(null);
+      setDockOpen(false);
+      setDocOpen(false);
+      setContextText('');
+      setPreviewNotif(null);
+      setWsPopoverOpen(false);
+      refresh();
+      const wsName = workspace?.name || nextState?.project?.name || workspace?.root || '';
+      if (wsName) {
+        const now = Date.now();
+        const key = `${workspace?.id || wsName}`;
+        if (lastWsToastRef.current.key !== key || now - lastWsToastRef.current.at > 1500) {
+          lastWsToastRef.current = { key, at: now };
+          notify(tGlobal('workspace.toast.switched', { name: wsName }), 'ok');
+        }
+      }
+    },
+    [notify, refresh]
+  );
+
+  const quickSwitchWorkspace = useCallback(
+    async (ws) => {
+      if (!ws || ws.active || ws.id === workspaceData.activeId) {
+        setWsPopoverOpen(false);
+        return;
+      }
+      setWsPopoverOpen(false);
+      try {
+        const res = await api.activateWorkspace(ws.id, { stopRunning: false });
+        applyWorkspaceSwitch(res);
+      } catch (err) {
+        if (err && (err.status === 409 || err.data?.requiresConfirm)) {
+          setWsConfirmStop({
+            runningCount: Number(err.data?.runningCount) || 1,
+            retry: async () => {
+              const res = await api.activateWorkspace(ws.id, { stopRunning: true });
+              applyWorkspaceSwitch(res);
+            },
+          });
+        } else {
+          notify(err?.message || tGlobal('common.operationFailed'), 'error');
+        }
+      }
+    },
+    [applyWorkspaceSwitch, notify, workspaceData.activeId]
+  );
+
+  const quickOpenFolder = useCallback(async () => {
+    setWsPopoverOpen(false);
+    if (
+      typeof window !== 'undefined' &&
+      window.devatlasDesktop?.isDesktop &&
+      typeof window.devatlasDesktop?.pickDirectory === 'function'
+    ) {
+      const picked = await window.devatlasDesktop.pickDirectory({
+        title: tGlobal('workspace.fs.title'),
+        defaultPath: state?.project?.root || undefined,
+      });
+      if (!picked) return;
+      try {
+        const res = await api.openWorkspace({ root: picked, activate: true, stopRunning: false });
+        applyWorkspaceSwitch(res);
+      } catch (err) {
+        if (err && (err.status === 409 || err.data?.requiresConfirm)) {
+          setWsConfirmStop({
+            runningCount: Number(err.data?.runningCount) || 1,
+            retry: async () => {
+              const res = await api.openWorkspace({
+                root: picked,
+                activate: true,
+                stopRunning: true,
+              });
+              applyWorkspaceSwitch(res);
+            },
+          });
+        } else {
+          notify(err?.message || tGlobal('common.operationFailed'), 'error');
+        }
+      }
+      return;
+    }
+    setWsModal({ open: true, tab: 'open' });
+  }, [applyWorkspaceSwitch, notify, state?.project?.root]);
+
+  const applyWorkspaceSwitchRef = useRef(applyWorkspaceSwitch);
+  applyWorkspaceSwitchRef.current = applyWorkspaceSwitch;
+
+  useEffect(() => {
+    if (!wsPopoverOpen) return;
+    const onDown = (event) => {
+      if (wsPopoverRef.current && !wsPopoverRef.current.contains(event.target)) {
+        setWsPopoverOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    return () => window.removeEventListener('mousedown', onDown);
+  }, [wsPopoverOpen]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.devatlasDesktop?.onMenuAction !== 'function') {
+      return;
+    }
+    const unsub = window.devatlasDesktop.onMenuAction((action) => {
+      if (action === 'open-workspace') setWsModal({ open: true, tab: 'open' });
+      else if (action === 'manage-workspaces') setWsModal({ open: true, tab: 'list' });
+      else if (action === 'migrate-workspace') setWsModal({ open: true, tab: 'migrate' });
+    });
+    return () => {
+      if (typeof unsub === 'function') unsub();
+    };
+  }, []);
+
   useEffect(() => {
     let disposed = false;
     let socket = null;
@@ -390,6 +548,12 @@ export default function App() {
         if (message.type === 'state' && message.state) {
           setState(message.state);
           if (Array.isArray(message.state.timelineRuns)) setTimelineRuns(message.state.timelineRuns);
+        }
+        if (message.type === 'workspace-switched') {
+          applyWorkspaceSwitchRef.current({
+            workspace: message.workspace,
+            state: message.state,
+          });
         }
         if (message.type === 'timeline-runs' && Array.isArray(message.runs)) {
           setTimelineRuns(message.runs);
@@ -497,15 +661,25 @@ export default function App() {
   );
 
   useEffect(() => {
+    const projectName = state?.project?.name;
     const base = isEn ? 'DevAtlas · Agent Atlas' : 'DevAtlas · 开发图谱';
-    document.title = runningCount > 0 ? `(${runningCount}) ${base}` : base;
-  }, [isEn, runningCount]);
+    const titled = projectName ? `${projectName} — ${base}` : base;
+    const fullTitle = runningCount > 0 ? `(${runningCount}) ${titled}` : titled;
+    document.title = fullTitle;
+    if (typeof window !== 'undefined' && typeof window.devatlasDesktop?.setTitle === 'function') {
+      window.devatlasDesktop.setTitle(fullTitle);
+    }
+  }, [isEn, runningCount, state?.project?.name]);
 
   useEffect(() => {
     const onKey = (event) => {
       if (event.key === 'Escape') {
-        // 安装引导层级最高（z-index 390），先关它，再处理通知 / 设置 / 终端。
+        // 安装引导层级最高（z-index 390），先关它，再处理工作区 / Skill / 通知 / 设置 / 终端。
         if (cliSetupOpen) setCliSetupOpen(false);
+        else if (wsConfirmStop) setWsConfirmStop(null);
+        else if (wsModal.open) setWsModal((prev) => ({ ...prev, open: false }));
+        else if (wsPopoverOpen) setWsPopoverOpen(false);
+        else if (skillModal.open) setSkillModal((prev) => ({ ...prev, open: false }));
         else if (previewNotif) setPreviewNotif(null);
         else if (settingsOpen) setSettingsOpen(false);
         else if (roadmapFullscreen) setRoadmapFullscreen(false);
@@ -515,10 +689,29 @@ export default function App() {
         event.preventDefault();
         setDockOpen((value) => !value);
       }
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
+        String(event.key).toLowerCase() === 'o'
+      ) {
+        event.preventDefault();
+        setWsPopoverOpen(false);
+        setWsModal({ open: true, tab: 'list' });
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cliSetupOpen, dockOpen, previewNotif, roadmapFullscreen, settingsOpen]);
+  }, [
+    cliSetupOpen,
+    dockOpen,
+    previewNotif,
+    roadmapFullscreen,
+    settingsOpen,
+    skillModal.open,
+    wsConfirmStop,
+    wsModal.open,
+    wsPopoverOpen,
+  ]);
 
   const openConv = useCallback((nodeId, convId) => {
     setSelectedNodeId(nodeId);
@@ -1040,6 +1233,105 @@ export default function App() {
     [notify]
   );
 
+  const refreshSkills = useCallback(
+    async (force = false) => {
+      setSkillsLoading(true);
+      try {
+        const res = await api.getSkills('', force);
+        if (res && res.ok) setSkillCatalog(res);
+        if (force) {
+          notify(
+            isEnglishNow()
+              ? `Scanned ${res?.total || 0} local & global skills`
+              : `已刷新扫描 ${res?.total || 0} 个本地与全局 CLI Skill`,
+            'ok'
+          );
+        }
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setSkillsLoading(false);
+      }
+    },
+    [notify]
+  );
+
+  const syncLocalSkill = useCallback(
+    async (skillId) => {
+      try {
+        const res = await api.syncSkillToLocal(skillId);
+        if (res?.catalog) setSkillCatalog(res.catalog);
+        else await refreshSkills(true);
+        notify(
+          isEnglishNow()
+            ? `Synced to project local: ${res?.localDir || ''}`
+            : `已同步到项目本地 Skill 目录：${res?.localDir || ''}`,
+          'ok'
+        );
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify, refreshSkills]
+  );
+
+  const updateNodeSkills = useCallback(
+    async (nodeId, skillsList) => {
+      if (!nodeId) return;
+      try {
+        await api.updateNode(nodeId, { skills: skillsList });
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const removeNodeSkill = useCallback(
+    async (nodeId, selector) => {
+      const target = (state?.nodes || []).find((n) => n.id === nodeId);
+      if (!target) return;
+      const next = (target.skills || []).filter((s) => s !== selector);
+      await updateNodeSkills(nodeId, next);
+    },
+    [state?.nodes, updateNodeSkills]
+  );
+
+  const toggleNodeSkill = useCallback(
+    async (nodeId, cellSkill) => {
+      const target = (state?.nodes || []).find((n) => n.id === nodeId);
+      if (!target || !cellSkill) return;
+      const next = toggleSkillSelector(target.skills || [], cellSkill, skillCatalog);
+      await updateNodeSkills(nodeId, next);
+    },
+    [skillCatalog, state?.nodes, updateNodeSkills]
+  );
+
+  const updateProjectSkills = useCallback(
+    async (skillsList) => {
+      try {
+        await api.updateProjectSkills(skillsList);
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const toggleProjectSkill = useCallback(
+    async (cellSkill) => {
+      if (!cellSkill) return;
+      const current = state?.project?.pinnedSkills || [];
+      const next = toggleSkillSelector(current, cellSkill, skillCatalog);
+      await updateProjectSkills(next);
+    },
+    [skillCatalog, state?.project?.pinnedSkills, updateProjectSkills]
+  );
+
+  const openSkillPicker = useCallback((targetNodeId = null, query = '') => {
+    setSkillModal({ open: true, targetNodeId, query: query || '' });
+  }, []);
+
   const duplicateNode = useCallback(
     async (nodeId) => {
       try {
@@ -1072,6 +1364,7 @@ export default function App() {
       subtitle: node.subtitle,
       color: node.color,
       cwd: node.cwd || '',
+      skills: [...(node.skills || [])],
       taskCard: node.taskCard,
       conversations: (node.conversations || []).map((conv) => conv.title),
       x: node.x,
@@ -1473,10 +1766,151 @@ export default function App() {
           </div>
         </div>
 
-        <div className="project-chip" title={root}>
-          <span className="chip-dot" />
-          <strong>{state.project?.name || 'DevAtlas'}</strong>
-          <code>{rootShort}</code>
+        <div className="ws-switcher-wrap" ref={wsPopoverRef}>
+          {(() => {
+            const activeWs =
+              workspaceData.workspaces.find((w) => w.active || w.id === workspaceData.activeId) ||
+              null;
+            const accentColor = activeWs?.color || 'var(--gold)';
+            const pinnedWs = workspaceData.workspaces.filter((w) => w.pinned);
+            const recentWs = workspaceData.workspaces.filter((w) => !w.pinned).slice(0, 6);
+            return (
+              <>
+                <button
+                  type="button"
+                  className={`project-chip is-switcher ${wsPopoverOpen ? 'is-open' : ''}`}
+                  title={t('workspace.switcherTip', { shortcut: `${MOD_KEY}Shift+O` })}
+                  onClick={() => {
+                    const next = !wsPopoverOpen;
+                    setWsPopoverOpen(next);
+                    if (next) refreshWorkspaces();
+                  }}
+                >
+                  <span
+                    className="chip-dot"
+                    style={{
+                      background: accentColor,
+                      boxShadow: `0 0 8px ${accentColor}`,
+                    }}
+                  />
+                  <strong>{state.project?.name || 'DevAtlas'}</strong>
+                  <code>{rootShort}</code>
+                  <span className="chip-chevron" aria-hidden="true">
+                    ▾
+                  </span>
+                </button>
+
+                {wsPopoverOpen && (
+                  <div className="ws-popover">
+                    <div className="ws-popover-scroll">
+                      {pinnedWs.length > 0 && (
+                        <div>
+                          <div className="ws-popover-group-label">
+                            ★ {t('workspace.popover.pinned')}
+                          </div>
+                          {pinnedWs.map((ws) => {
+                            const isCurrent = Boolean(ws.active || ws.id === workspaceData.activeId);
+                            return (
+                              <button
+                                key={ws.id}
+                                type="button"
+                                className={`ws-popover-item ${isCurrent ? 'is-active' : ''}`}
+                                onClick={() => quickSwitchWorkspace(ws)}
+                                title={ws.root}
+                              >
+                                <span
+                                  className="ws-popover-dot"
+                                  style={{ background: ws.color || '#e8b45f' }}
+                                />
+                                <span className="ws-popover-info">
+                                  <span className="ws-popover-name-row">
+                                    <span className="ws-popover-name">{ws.name}</span>
+                                    {isCurrent && (
+                                      <span className="ws-popover-active-pill">
+                                        {t('workspace.activeBadge')}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="ws-popover-path">{ws.root}</span>
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+
+                      <div>
+                        <div className="ws-popover-group-label">{t('workspace.popover.recent')}</div>
+                        {recentWs.length === 0 && pinnedWs.length === 0 ? (
+                          <div className="ws-popover-empty">{t('workspace.popover.empty')}</div>
+                        ) : (
+                          recentWs.map((ws) => {
+                            const isCurrent = Boolean(ws.active || ws.id === workspaceData.activeId);
+                            return (
+                              <button
+                                key={ws.id}
+                                type="button"
+                                className={`ws-popover-item ${isCurrent ? 'is-active' : ''}`}
+                                onClick={() => quickSwitchWorkspace(ws)}
+                                title={ws.root}
+                              >
+                                <span
+                                  className="ws-popover-dot"
+                                  style={{ background: ws.color || '#e8b45f' }}
+                                />
+                                <span className="ws-popover-info">
+                                  <span className="ws-popover-name-row">
+                                    <span className="ws-popover-name">{ws.name}</span>
+                                    {isCurrent && (
+                                      <span className="ws-popover-active-pill">
+                                        {t('workspace.activeBadge')}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="ws-popover-path">{ws.root}</span>
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="ws-popover-actions">
+                      <button
+                        type="button"
+                        className="ws-popover-action"
+                        onClick={quickOpenFolder}
+                      >
+                        <span>📂 {t('workspace.popover.openFolder')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-popover-action"
+                        onClick={() => {
+                          setWsPopoverOpen(false);
+                          setWsModal({ open: true, tab: 'migrate' });
+                        }}
+                      >
+                        <span>⇄ {t('workspace.popover.migrate')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-popover-action"
+                        onClick={() => {
+                          setWsPopoverOpen(false);
+                          setWsModal({ open: true, tab: 'list' });
+                        }}
+                      >
+                        <span>▦ {t('workspace.popover.manageAll')}</span>
+                        <span className="ws-popover-kbd">{MOD_KEY}Shift+O</span>
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            );
+          })()}
         </div>
 
         <div className="top-spacer" />
@@ -1492,6 +1926,21 @@ export default function App() {
         </div>
 
         <div className="top-actions">
+          <button
+            className="btn tiny skill-top-btn"
+            data-testid="topbar-skill-btn"
+            onClick={() => openSkillPicker(selectedNode?.id || null)}
+            title={
+              isEn
+                ? 'Browse Local & Global CLI Skill Library and configure per-card skills'
+                : '打开多 CLI 全局与本地 Skill 库，按任务卡精准挂载专属 Skill'
+            }
+          >
+            🧩 {isEn ? 'Skills' : 'Skill 库'}
+            {skillCatalog?.total > 0 && (
+              <span className="skill-top-count">{skillCatalog.total}</span>
+            )}
+          </button>
           <button className="btn tiny" onClick={() => openWorkdoc(null, 'global')} title={t('topbar.globalWorkdocTip')}>
             {t('topbar.globalWorkdoc')}
           </button>
@@ -1570,6 +2019,9 @@ export default function App() {
               onOpenWorkdoc={(nodeId) => openWorkdoc(nodeId, 'task')}
               onOpenGlobalWorkdoc={() => openWorkdoc(null, 'global')}
               onAIGenerate={() => openAI('group')}
+              skillCatalog={skillCatalog}
+              onOpenSkillPicker={openSkillPicker}
+              onRemoveNodeSkill={removeNodeSkill}
               notifications={notifications}
               notifOpen={notifOpen}
               onToggleNotifOpen={toggleNotifOpen}
@@ -1615,6 +2067,14 @@ export default function App() {
             onOpenGlobalDoc={() => openWorkdoc(null, 'global')}
             onOpenFolder={openFolder}
             onOpenSettings={() => setSettingsOpen(true)}
+            skillCatalog={skillCatalog}
+            skillsLoading={skillsLoading}
+            onRefreshSkills={refreshSkills}
+            onSyncLocalSkill={syncLocalSkill}
+            onToggleNodeSkill={toggleNodeSkill}
+            onToggleProjectSkill={toggleProjectSkill}
+            onUpdateNodeSkills={updateNodeSkills}
+            onOpenSkillPicker={openSkillPicker}
           />
         )}
         </main>
@@ -1692,7 +2152,62 @@ export default function App() {
         onClose={() => setSettingsOpen(false)}
         onClaudeChange={setClaude}
         onSaved={refresh}
+        onOpenWorkspaces={() => setWsModal({ open: true, tab: 'list' })}
       />
+
+      <WorkspaceManagerModal
+        open={wsModal.open}
+        initialTab={wsModal.tab}
+        workspaces={workspaceData.workspaces}
+        activeId={workspaceData.activeId}
+        activeRoot={workspaceData.activeRoot || state.project?.root || ''}
+        loading={workspacesLoading}
+        onRefresh={refreshWorkspaces}
+        onWorkspaceSwitched={applyWorkspaceSwitch}
+        onNotify={notify}
+        onClose={() => setWsModal((prev) => ({ ...prev, open: false }))}
+      />
+
+      {wsConfirmStop && (
+        <div
+          className="modal-backdrop ws-modal-backdrop"
+          onMouseDown={() => !wsConfirmBusy && setWsConfirmStop(null)}
+        >
+          <div className="ws-confirm-dialog" onMouseDown={(e) => e.stopPropagation()}>
+            <h3>{t('workspace.confirmStop.title')}</h3>
+            <p>{t('workspace.confirmStop.desc', { count: wsConfirmStop.runningCount })}</p>
+            <div className="ws-confirm-btns">
+              <button
+                type="button"
+                className="btn"
+                disabled={wsConfirmBusy}
+                onClick={() => setWsConfirmStop(null)}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                disabled={wsConfirmBusy}
+                onClick={async () => {
+                  setWsConfirmBusy(true);
+                  try {
+                    await wsConfirmStop.retry();
+                    setWsConfirmStop(null);
+                  } catch (err) {
+                    setWsConfirmStop(null);
+                    notify(err?.message || tGlobal('common.operationFailed'), 'error');
+                  } finally {
+                    setWsConfirmBusy(false);
+                  }
+                }}
+              >
+                {wsConfirmBusy ? t('workspace.switching') : t('workspace.confirmStop.confirm')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <CliSetupSuggestionModal
         open={cliSetupOpen}
@@ -1736,6 +2251,20 @@ export default function App() {
         onReload={reloadWorkdoc}
         onSave={saveWorkdoc}
         onInit={initWorkdoc}
+      />
+
+      <SkillLibraryModal
+        open={skillModal.open}
+        initialTargetNodeId={skillModal.targetNodeId}
+        initialQuery={skillModal.query}
+        state={state}
+        catalog={skillCatalog}
+        loading={skillsLoading}
+        onClose={() => setSkillModal((prev) => ({ ...prev, open: false }))}
+        onRefresh={refreshSkills}
+        onSyncLocal={syncLocalSkill}
+        onUpdateNodeSkills={updateNodeSkills}
+        onUpdateProjectSkills={updateProjectSkills}
       />
 
       {contextText && (

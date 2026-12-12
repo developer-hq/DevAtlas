@@ -2,13 +2,19 @@ const fs = require('fs');
 const path = require('path');
 const store = require('./store');
 
-const WORKDOC_DIR = path.join(store.DATA_DIR, 'workdocs');
+function workdocDir() {
+  return path.join(store.DATA_DIR, 'workdocs');
+}
 // Global workdoc filename follows the active UI language so English boards
 // never surface a Chinese path in the context preview or terminal prompts.
-const GLOBAL_FILE_ZH = path.join(WORKDOC_DIR, '全局-工作文档.md');
-const GLOBAL_FILE_EN = path.join(WORKDOC_DIR, 'Global-Workdoc.md');
+function globalFileZh() {
+  return path.join(workdocDir(), '全局-工作文档.md');
+}
+function globalFileEn() {
+  return path.join(workdocDir(), 'Global-Workdoc.md');
+}
 function globalFile() {
-  return isEnglish() ? GLOBAL_FILE_EN : GLOBAL_FILE_ZH;
+  return isEnglish() ? globalFileEn() : globalFileZh();
 }
 const LOCK_SUFFIX = '.lock';
 const LOCK_STALE_MS = 45 * 1000;
@@ -124,7 +130,7 @@ function ensureRegistered(node) {
     node.workdoc = uniqueRelative(node);
     store.saveSoon();
   }
-  fs.mkdirSync(WORKDOC_DIR, { recursive: true });
+  fs.mkdirSync(workdocDir(), { recursive: true });
   return fileFor(node);
 }
 
@@ -368,7 +374,7 @@ async function withLock(file, fn) {
 }
 
 function ensureGlobalSync() {
-  fs.mkdirSync(WORKDOC_DIR, { recursive: true });
+  fs.mkdirSync(workdocDir(), { recursive: true });
   const file = globalFile();
   if (!fs.existsSync(file)) {
     fs.writeFileSync(file, globalTemplate(), 'utf8');
@@ -918,9 +924,17 @@ function extractWorkdocHighlights(content) {
 }
 
 module.exports = {
-  WORKDOC_DIR,
+  get WORKDOC_DIR() {
+    return workdocDir();
+  },
   get GLOBAL_FILE() {
     return globalFile();
+  },
+  get GLOBAL_FILE_ZH() {
+    return globalFileZh();
+  },
+  get GLOBAL_FILE_EN() {
+    return globalFileEn();
   },
   globalFile,
   SECTIONS,

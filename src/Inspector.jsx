@@ -3,6 +3,7 @@ import { CLI_OPTIONS, cliMeta, cliOptionLabel } from './api.js';
 import { activityOf, formatActivity, isLive, statusMeta, timeAgo } from './status.js';
 import { useI18n } from './i18n.js';
 import { FirstMessageBubble, useFirstMessageTip } from './FirstMessageTip.jsx';
+import { ProjectSkillLibraryCard, resolveMountedSkills } from './SkillLibraryPanel.jsx';
 
 const SWATCHES = ['#e8b45f', '#6fcf97', '#e07a8b', '#6aa9f0', '#b79bf0', '#8b9bb4', '#62c6c9'];
 const TASK_FIELDS = ['why', 'discussed', 'steps', 'progress', 'blocker', 'next'];
@@ -65,6 +66,14 @@ export default function Inspector({
   onOpenGlobalDoc,
   onOpenFolder,
   onOpenSettings,
+  skillCatalog,
+  skillsLoading,
+  onRefreshSkills,
+  onSyncLocalSkill,
+  onToggleNodeSkill,
+  onToggleProjectSkill,
+  onUpdateNodeSkills,
+  onOpenSkillPicker,
 }) {
   const { t, isEn, lang } = useI18n();
   const [draft, setDraft] = useState(null);
@@ -141,6 +150,16 @@ export default function Inspector({
               {isEn ? t('inspector.openFolder') : '打开目录'}
             </button>
           </div>
+          <ProjectSkillLibraryCard
+            state={state}
+            catalog={skillCatalog}
+            loading={skillsLoading}
+            onRefresh={onRefreshSkills}
+            onSyncLocal={onSyncLocalSkill}
+            onToggleNodeSkill={onToggleNodeSkill}
+            onToggleProjectSkill={onToggleProjectSkill}
+            onOpenModal={onOpenSkillPicker}
+          />
           <div className={`claude-card ${claude?.found ? 'ok' : 'bad'}`}>
             <div className="claude-line">
               <i />
@@ -198,6 +217,15 @@ export default function Inspector({
     childrenByParent.set(conv.parentConvId, list);
   }
   const topConversations = allConversations.filter((conv) => !conv.parentConvId);
+  const mountedSkills = resolveMountedSkills(node.skills, skillCatalog);
+  const pinnedCandidates = resolveMountedSkills(state.project?.pinnedSkills, skillCatalog).filter(
+    (pin) =>
+      !mountedSkills.some(
+        (m) =>
+          String(m.id).toLowerCase() === String(pin.id).toLowerCase() ||
+          String(m.name).toLowerCase() === String(pin.name).toLowerCase()
+      )
+  );
 
   return (
     <aside className="inspector">
@@ -263,6 +291,78 @@ export default function Inspector({
                 />
               ))}
             </div>
+          </div>
+        </section>
+
+        <section className="block" data-testid="inspector-node-skills">
+          <div className="block-title">
+            <span>{isEn ? 'Task Card Skills' : '本卡专属加载 Skills'}</span>
+            <span className="block-tools">
+              <span className="block-percent">{mountedSkills.length}</span>
+              <button
+                type="button"
+                className="btn tiny ai-chip"
+                onClick={() => onOpenSkillPicker?.(node.id)}
+              >
+                + {isEn ? 'Select Skills' : '选择 Skill'}
+              </button>
+            </span>
+          </div>
+          <div className="inspector-skills-box">
+            {mountedSkills.length === 0 ? (
+              <p className="muted" style={{ margin: '2px 0 6px' }}>
+                {isEn
+                  ? 'No dedicated skills loaded yet. Different task cards can mount distinct skills to isolate agent context.'
+                  : '暂未挂载专属 Skill。不同职责的任务卡可按需加载各自专属的本地或全局 CLI Skill，避免无关上下文干扰。'}
+              </p>
+            ) : (
+              <div className="inspector-skill-tags">
+                {mountedSkills.map((item) => (
+                  <span
+                    key={item.selector}
+                    className="inspector-skill-tag"
+                    style={{ '--skill-color': item.color }}
+                    title={`${item.name} [${item.sourceShort}]\n${item.description || ''}\n${item.skillFile || ''}`}
+                  >
+                    <i>{item.sourceShort}</i>
+                    <strong>{item.name}</strong>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateNodeSkills?.(
+                          node.id,
+                          (node.skills || []).filter((s) => s !== item.selector)
+                        )
+                      }
+                      title={isEn ? 'Unload skill' : '卸载该 Skill'}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {pinnedCandidates.length > 0 && (
+              <div className="inspector-pinned-quick">
+                <span className="ipq-label">
+                  {isEn ? 'Quick mount from Project Pinned:' : '从项目收藏一键挂载：'}
+                </span>
+                <div className="ipq-list">
+                  {pinnedCandidates.map((pin) => (
+                    <button
+                      key={pin.id}
+                      type="button"
+                      className="ipq-chip"
+                      onClick={() =>
+                        onUpdateNodeSkills?.(node.id, [...(node.skills || []), pin.id])
+                      }
+                    >
+                      + {pin.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         </section>
 

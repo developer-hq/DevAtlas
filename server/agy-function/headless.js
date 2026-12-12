@@ -4,6 +4,7 @@ const { spawn } = require('child_process');
 const store = require('../store');
 const { atomicWriteFile } = require('../cli/BaseCliProvider');
 const { AgyDetector } = require('./detector');
+const { resolveNodeExecutable, withNodeSpawnEnv } = require('../runtime-paths');
 
 const HEADLESS_SETTINGS = {
   permissions: {
@@ -21,8 +22,14 @@ const HEADLESS_SETTINGS = {
 class AgyHeadlessRunner {
   constructor({ detector } = {}) {
     this.detector = detector || new AgyDetector();
-    this._settingsPath = path.join(store.CONTEXT_DIR, '.agy-headless-settings.json');
-    this._cwdPath = path.join(store.DATA_DIR, '.agy-headless-cwd');
+  }
+
+  get _settingsPath() {
+    return path.join(store.CONTEXT_DIR, '.agy-headless-settings.json');
+  }
+
+  get _cwdPath() {
+    return path.join(store.DATA_DIR, '.agy-headless-cwd');
   }
 
   headlessSettingsPath() {
@@ -71,11 +78,17 @@ class AgyHeadlessRunner {
   cleanupConversation(cli, conversationId) {
     if (!conversationId) return;
     try {
-      const child = spawn(
-        cli,
-        ['conversations', 'clean', '--yes', String(conversationId)],
-        { windowsHide: true, stdio: 'ignore' }
-      );
+      const useNode = /\.js$/i.test(String(cli || ''));
+      const nodeExec = useNode ? resolveNodeExecutable() : null;
+      const command = useNode ? nodeExec : cli;
+      const cmdArgs = useNode
+        ? [cli, 'conversations', 'clean', '--yes', String(conversationId)]
+        : ['conversations', 'clean', '--yes', String(conversationId)];
+      const child = spawn(command, cmdArgs, {
+        windowsHide: true,
+        stdio: 'ignore',
+        env: useNode ? withNodeSpawnEnv(process.env, nodeExec) : process.env,
+      });
       if (child && typeof child.on === 'function') child.on('error', () => {});
       if (child && typeof child.unref === 'function') child.unref();
     } catch {}
@@ -88,12 +101,17 @@ class AgyHeadlessRunner {
         reject(new Error(info.hint || '未找到 Antigravity CLI (agy)。'));
         return;
       }
-      this.ensureCwd();
+      const cwd = this.ensureCwd();
       const args = this.buildArgs(String(prompt ?? ''), settings, timeoutMs);
+      const useNode = /\.js$/i.test(String(info.cli || ''));
+      const nodeExec = useNode ? resolveNodeExecutable() : null;
+      const command = useNode ? nodeExec : info.cli;
+      const cmdArgs = useNode ? [info.cli, ...args] : args;
       let child;
       try {
-        child = spawn(info.cli, args, {
-          cwd: this._cwdPath,
+        child = spawn(command, cmdArgs, {
+          cwd,
+          env: useNode ? withNodeSpawnEnv(process.env, nodeExec) : process.env,
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe'],
         });

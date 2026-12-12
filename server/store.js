@@ -3,18 +3,37 @@ const path = require('path');
 const crypto = require('crypto');
 const seed = require('./seed');
 const { normalizeCliType, isValidCliType } = require('./cli/registry');
+const { normalizeSkillIds } = require('./skills');
 
 const ROOT = path.resolve(__dirname, '..');
-const PROJECT_ROOT = process.env.DEVATLAS_PROJECT
+let activeProjectRoot = process.env.DEVATLAS_PROJECT
   ? path.resolve(process.env.DEVATLAS_PROJECT)
   : ROOT;
-const DATA_DIR = process.env.DEVATLAS_DATA
+let activeDataDir = process.env.DEVATLAS_DATA
   ? path.resolve(process.env.DEVATLAS_DATA)
   : path.join(ROOT, 'data');
-const LOG_DIR = path.join(DATA_DIR, 'logs');
-const CONTEXT_DIR = path.join(DATA_DIR, 'context');
-const STATE_FILE = path.join(DATA_DIR, 'state.json');
-const IS_DEMO = PROJECT_ROOT === ROOT;
+let activeIsDemo = activeProjectRoot === ROOT;
+let workspaceConfigured = Boolean(process.env.DEVATLAS_PROJECT);
+
+function getProjectRoot() {
+  return activeProjectRoot;
+}
+
+function getDataDir() {
+  return activeDataDir;
+}
+
+function getLogDir() {
+  return path.join(activeDataDir, 'logs');
+}
+
+function getContextDir() {
+  return path.join(activeDataDir, 'context');
+}
+
+function getStateFile() {
+  return path.join(activeDataDir, 'state.json');
+}
 
 let state = null;
 let saveTimer = null;
@@ -184,8 +203,9 @@ function normalizeTimelineRuns(rawList, convIndex) {
 
 function normalize(raw) {
   const rawObj = raw && typeof raw === 'object' ? raw : null;
+  const projectRoot = getProjectRoot();
   // New boards seed in the active language; existing boards keep their nodes.
-  const base = seed(PROJECT_ROOT, { demo: IS_DEMO, lang: getLanguage(rawObj) });
+  const base = seed(projectRoot, { demo: activeIsDemo, lang: getLanguage(rawObj) });
   const next = rawObj || base;
   next.version = 1;
   next.project = {
@@ -193,10 +213,12 @@ function normalize(raw) {
     ...(next.project || {}),
   };
   const rootStale = !next.project.root || !fs.existsSync(next.project.root);
-  if ((process.env.DEVATLAS_PROJECT || rootStale) && fs.existsSync(PROJECT_ROOT)) {
-    next.project.root = PROJECT_ROOT;
+  if ((workspaceConfigured || process.env.DEVATLAS_PROJECT || rootStale) && fs.existsSync(projectRoot)) {
+    next.project.root = projectRoot;
   }
+  next.project.dataDir = getDataDir();
   next.project.name = next.project.name || path.basename(next.project.root);
+  next.project.pinnedSkills = normalizeSkillIds(next.project?.pinnedSkills);
   next.settings = { ...base.settings, ...(next.settings || {}) };
   next.settings.language = normalizeLanguageSetting(next.settings.language);
   next.settings.defaultCli = normalizeCliType(next.settings.defaultCli);
@@ -241,6 +263,7 @@ function normalize(raw) {
     // 统一 workdoc 分隔符为 `/`：Windows 写入的反斜杠在 macOS 上会被当成文件名字符。
     workdoc: typeof node.workdoc === 'string' ? node.workdoc.replace(/\\/g, '/') : '',
     color: node.color || '#e8b45f',
+    skills: normalizeSkillIds(node.skills),
     taskCard: { ...TASK_DEFAULT, ...(node.taskCard || {}) },
     conversations: Array.isArray(node.conversations) ? node.conversations : [],
   }));
@@ -387,22 +410,76 @@ function normalize(raw) {
 }
 
 function init() {
-  fs.mkdirSync(LOG_DIR, { recursive: true });
-  if (fs.existsSync(STATE_FILE)) {
+  const logDir = getLogDir();
+  const stateFile = getStateFile();
+  const projectRoot = getProjectRoot();
+  fs.mkdirSync(logDir, { recursive: true });
+  if (fs.existsSync(stateFile)) {
     try {
-      state = normalize(JSON.parse(fs.readFileSync(STATE_FILE, 'utf8')));
+      state = normalize(JSON.parse(fs.readFileSync(stateFile, 'utf8')));
     } catch (error) {
-      const broken = `${STATE_FILE}.broken-${Date.now()}`;
+      const broken = `${stateFile}.broken-${Date.now()}`;
       try {
-        fs.copyFileSync(STATE_FILE, broken);
+        fs.copyFileSync(stateFile, broken);
       } catch {}
       console.error('[store] state.json 解析失败，已备份并重新生成:', broken, error.message);
-      state = normalize(seed(PROJECT_ROOT, { demo: IS_DEMO }));
+      state = normalize(seed(projectRoot, { demo: activeIsDemo }));
     }
   } else {
-    state = normalize(seed(PROJECT_ROOT, { demo: IS_DEMO }));
+    state = normalize(seed(projectRoot, { demo: activeIsDemo }));
   }
   saveNow();
+  return state;
+}
+
+function flushSave() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  if (state) {
+    try {
+      saveNow();
+    } catch (error) {
+      console.error('[store] flushSave failed:', error.message);
+    }
+  }
+}
+
+function configureWorkspace({ projectRoot, dataDir, isDemo } = {}) {
+  flushSave();
+  if (projectRoot) {
+    activeProjectRoot = path.resolve(String(projectRoot));
+    workspaceConfigured = true;
+  }
+  if (dataDir) {
+    activeDataDir = path.resolve(String(dataDir));
+  } else if (projectRoot) {
+    activeDataDir = path.join(activeProjectRoot, '.devatlas');
+  }
+  if (typeof isDemo === 'boolean') {
+    activeIsDemo = isDemo;
+  } else {
+    activeIsDemo = activeProjectRoot === ROOT && activeDataDir === path.join(ROOT, 'data');
+  }
+  state = null;
+  return {
+    projectRoot: activeProjectRoot,
+    dataDir: activeDataDir,
+    logDir: getLogDir(),
+    contextDir: getContextDir(),
+    stateFile: getStateFile(),
+    isDemo: activeIsDemo,
+  };
+}
+
+function reload() {
+  if (saveTimer) {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+  }
+  state = null;
+  return init();
 }
 
 function get() {
@@ -412,14 +489,16 @@ function get() {
 
 function saveNow() {
   if (!state) return;
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  const tmp = `${STATE_FILE}.${process.pid}.tmp`;
+  const dataDir = getDataDir();
+  const stateFile = getStateFile();
+  fs.mkdirSync(dataDir, { recursive: true });
+  const tmp = `${stateFile}.${process.pid}.tmp`;
   const payload = JSON.stringify(state, null, 2);
   fs.writeFileSync(tmp, payload, 'utf8');
   try {
-    fs.renameSync(tmp, STATE_FILE);
+    fs.renameSync(tmp, stateFile);
   } catch (error) {
-    fs.writeFileSync(STATE_FILE, payload, 'utf8');
+    fs.writeFileSync(stateFile, payload, 'utf8');
     try {
       fs.unlinkSync(tmp);
     } catch {}
@@ -516,6 +595,7 @@ function addNode({
   subtitle,
   color,
   cwd = '',
+  skills = [],
   taskCard = null,
   conversations = [],
 } = {}) {
@@ -529,6 +609,7 @@ function addNode({
     y: Math.round(y),
     cwd: cwd || '',
     workdoc: '',
+    skills: normalizeSkillIds(skills),
     taskCard: { ...TASK_DEFAULT, ...(taskCard || {}) },
     createdAt: new Date().toISOString(),
     conversations: [],
@@ -557,6 +638,7 @@ function duplicateNode(nodeId, { dx = 44, dy = 44 } = {}) {
     subtitle: source.subtitle,
     color: source.color,
     cwd: source.cwd,
+    skills: [...(source.skills || [])],
     taskCard: { ...source.taskCard },
     conversations: source.conversations.map((conv) => ({ title: conv.title, cliType: conv.cliType })),
   });
@@ -568,6 +650,9 @@ function updateNode(nodeId, patch) {
   const allowed = ['title', 'subtitle', 'color', 'cwd', 'x', 'y'];
   for (const key of allowed) {
     if (patch[key] !== undefined) node[key] = patch[key];
+  }
+  if (patch.skills !== undefined) {
+    node.skills = normalizeSkillIds(patch.skills);
   }
   if (patch.taskCard && typeof patch.taskCard === 'object') {
     node.taskCard = { ...node.taskCard, ...patch.taskCard };
@@ -904,6 +989,12 @@ function setSettings(patch) {
   return settings;
 }
 
+function setProjectSkills(skills) {
+  get().project.pinnedSkills = normalizeSkillIds(skills);
+  saveSoon();
+  return get().project.pinnedSkills;
+}
+
 function claimedSessionIds(cliType, excludeConvId = '') {
   const target = normalizeCliType(cliType);
   const claimed = new Set();
@@ -1219,11 +1310,9 @@ module.exports = {
   getLanguage,
   normalizeLanguageSetting,
   ROOT,
-  PROJECT_ROOT,
-  DATA_DIR,
-  LOG_DIR,
-  CONTEXT_DIR,
-  STATE_FILE,
+  configureWorkspace,
+  flushSave,
+  reload,
   init,
   get,
   saveNow,
@@ -1249,6 +1338,7 @@ module.exports = {
   setEdges,
   setViewport,
   setSettings,
+  setProjectSkills,
   claimedSessionIds,
   listConvLinks,
   findConvLink,
@@ -1264,3 +1354,11 @@ module.exports = {
   updateTimelineRun,
   removeTimelineRunsForConv,
 };
+
+Object.defineProperties(module.exports, {
+  PROJECT_ROOT: { enumerable: true, get: getProjectRoot },
+  DATA_DIR: { enumerable: true, get: getDataDir },
+  LOG_DIR: { enumerable: true, get: getLogDir },
+  CONTEXT_DIR: { enumerable: true, get: getContextDir },
+  STATE_FILE: { enumerable: true, get: getStateFile },
+});

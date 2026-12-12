@@ -352,12 +352,17 @@ function createTimelineTracker(options = {}) {
       .sort((a, b) => (toMs(a.startedAt, 0) || 0) - (toMs(b.startedAt, 0) || 0));
   }
 
+  function reset() {
+    activeRunByConv.clear();
+  }
+
   return {
     beginRun,
     finishRun,
     onPtyExit,
     backfillExisting,
     listRuns,
+    reset,
     // 调试/测试观察内部状态
     _activeRunByConv: activeRunByConv,
   };
