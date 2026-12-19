@@ -1,7 +1,7 @@
 {
   "name": "devatlas",
   "private": true,
-  "version": "1.1.0",
+  "version": "1.1.1",
   "author": "DevAtlas",
   "license": "MIT",
   "description": "DevAtlas · infinite-canvas project control surface for orchestrating Claude Code terminals",
