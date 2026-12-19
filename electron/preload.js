@@ -16,6 +16,8 @@ contextBridge.exposeInMainWorld('devatlasDesktop', {
   isDesktop: true,
   platform: process.platform,
   appVersion,
+  hasCustomTitlebar: process.platform === 'win32' || process.platform === 'darwin',
+  popupMenu: (pos = {}) => ipcRenderer.invoke('devatlas:popup-menu', pos || {}),
   pickDirectory: (opts = {}) => ipcRenderer.invoke('devatlas:pick-directory', opts || {}),
   openPath: (dirPath) => ipcRenderer.invoke('devatlas:open-path', dirPath),
   setTitle: (title) => {

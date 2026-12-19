@@ -3,7 +3,7 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { app, BrowserWindow, Menu, dialog, ipcMain, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, shell } = require('electron');
 const { hydrateEnvironment } = require('./env');
 
 // Hydrate login-shell PATH & locale before starting the backend server
@@ -20,10 +20,11 @@ const DEFAULTS = {
   height: 920,
   minWidth: 1080,
   minHeight: 700,
-  backgroundColor: '#0e1014',
+  backgroundColor: '#090c12',
 };
 
 let mainWindow = null;
+let appMenu = null;
 let srv = null;
 let isQuitting = false;
 let quitConfirmed = false;
@@ -230,6 +231,10 @@ function buildAppMenu() {
           label: 'Migrate Workspace…',
           click: () => sendMenuAction('migrate-workspace'),
         },
+        {
+          label: 'Install AI CLIs (CC / AGY / Codex)…',
+          click: () => sendMenuAction('install-clis'),
+        },
         { type: 'separator' },
         isMac ? { role: 'close' } : { role: 'quit' },
       ],
@@ -273,8 +278,8 @@ function buildAppMenu() {
     },
   ];
 
-  const menu = Menu.buildFromTemplate(template);
-  Menu.setApplicationMenu(menu);
+  appMenu = Menu.buildFromTemplate(template);
+  Menu.setApplicationMenu(appMenu);
 }
 
 function registerIpcHandlers() {
@@ -289,6 +294,14 @@ function registerIpcHandlers() {
       defaultPath: opts.defaultPath || undefined,
       properties: ['openDirectory', 'createDirectory'],
     });
+    // Windows occasionally leaves the renderer without keyboard focus after a
+    // native OS dialog closes, which makes inputs inside modals untypable.
+    if (win && !win.isDestroyed()) {
+      win.focus();
+      if (win.webContents && !win.webContents.isDestroyed()) {
+        win.webContents.focus();
+      }
+    }
     if (result.canceled || !result.filePaths || result.filePaths.length === 0) {
       return null;
     }
@@ -310,11 +323,37 @@ function registerIpcHandlers() {
       mainWindow.setTitle(title.trim());
     }
   });
+
+  // Pop up the application menu at the requested screen position (custom titlebar).
+  ipcMain.handle('devatlas:popup-menu', (_event, pos = {}) => {
+    if (appMenu && mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        appMenu.popup({
+          window: mainWindow,
+          x: typeof pos?.x === 'number' ? Math.round(pos.x) : undefined,
+          y: typeof pos?.y === 'number' ? Math.round(pos.y) : undefined,
+        });
+      } catch (err) {
+        console.error('[DevAtlas] Failed to popup application menu:', err);
+      }
+    }
+    return { ok: true };
+  });
 }
 
 function createMainWindow(targetUrl) {
   const state = loadWindowState();
   const icon = resolveAppIcon();
+  const isWin = process.platform === 'win32';
+  const isMac = process.platform === 'darwin';
+
+  // Integrated titlebar palette — must match `.topbar` in src/styles.css exactly.
+  const TITLEBAR_BG = '#090c12';
+  const SYMBOL_FOCUSED = '#9fb0cc';
+  const SYMBOL_BLURRED = '#58677e';
+  // `.topbar` is 52px tall including its 1px bottom border; letting the native
+  // overlay stop 1px short keeps that divider crisp under the Min/Max/Close buttons.
+  const TITLEBAR_HEIGHT = 51;
 
   const win = new BrowserWindow({
     x: state.x,
@@ -327,12 +366,67 @@ function createMainWindow(targetUrl) {
     title: 'DevAtlas',
     icon,
     show: false,
+    autoHideMenuBar: !isMac,
+    ...(isWin
+      ? {
+          titleBarStyle: 'hidden',
+          titleBarOverlay: {
+            color: TITLEBAR_BG,
+            symbolColor: SYMBOL_FOCUSED,
+            height: TITLEBAR_HEIGHT,
+          },
+        }
+      : {}),
+    ...(isMac
+      ? {
+          titleBarStyle: 'hiddenInset',
+          trafficLightPosition: { x: 14, y: 19 },
+        }
+      : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
     },
   });
+
+  // Hide the stark native Win32 menu bar; accelerators still work via the
+  // application menu that is popped up from the in-app hamburger button.
+  if (!isMac) {
+    win.setAutoHideMenuBar(true);
+    win.setMenuBarVisibility(false);
+  }
+
+  // Dim the native caption buttons when the window loses focus.
+  if (isWin && typeof win.setTitleBarOverlay === 'function') {
+    win.on('focus', () => {
+      try {
+        win.setTitleBarOverlay({
+          color: TITLEBAR_BG,
+          symbolColor: SYMBOL_FOCUSED,
+          height: TITLEBAR_HEIGHT,
+        });
+      } catch {
+        // Overlay may be unavailable on older Windows builds
+      }
+      // Returning from an OS dialog / other window must re-arm renderer
+      // keyboard focus, otherwise modal inputs can silently stop accepting keys.
+      if (win.webContents && !win.webContents.isDestroyed()) {
+        win.webContents.focus();
+      }
+    });
+    win.on('blur', () => {
+      try {
+        win.setTitleBarOverlay({
+          color: TITLEBAR_BG,
+          symbolColor: SYMBOL_BLURRED,
+          height: TITLEBAR_HEIGHT,
+        });
+      } catch {
+        // Overlay may be unavailable on older Windows builds
+      }
+    });
+  }
 
   win.once('ready-to-show', () => {
     if (state.isMaximized) {
@@ -447,6 +541,8 @@ app.on('activate', () => {
 
 app.whenReady().then(async () => {
   try {
+    // Re-assert dark chrome once the app is ready (harmless if already set).
+    nativeTheme.themeSource = 'dark';
     registerIpcHandlers();
     buildAppMenu();
 

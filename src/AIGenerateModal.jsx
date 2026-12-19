@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useI18n } from './i18n.js';
 
 const EXAMPLE_KEYS = {
@@ -9,12 +9,50 @@ const EXAMPLE_KEYS = {
 export default function AIGenerateModal({ mode = 'group', node, busy, onClose, onGenerate }) {
   const { t, isEn } = useI18n();
   const [prompt, setPrompt] = useState('');
+  const textareaRef = useRef(null);
   const isTask = mode === 'task';
   const examples = EXAMPLE_KEYS[isTask ? 'task' : 'group'].map((key) => t(key));
 
+  // Focus on the next frame: Electron/Chromium on Windows can drop an
+  // autoFocus performed while the modal is still being inserted, which used to
+  // leave the textarea unable to receive keystrokes.
+  useEffect(() => {
+    const id = requestAnimationFrame(() => textareaRef.current?.focus());
+    return () => cancelAnimationFrame(id);
+  }, []);
+
+  // Escape closes cleanly while idle (never while a generation is in flight).
+  useEffect(() => {
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape' && !busy) {
+        event.stopPropagation();
+        onClose?.();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [busy, onClose]);
+
+  // Keep the caret in the textarea when an example chip is clicked.
+  const keepTextareaFocus = (event) => {
+    event.preventDefault();
+    setPrompt(event.currentTarget.textContent || '');
+    textareaRef.current?.focus();
+  };
+
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal ai-modal" onMouseDown={(event) => event.stopPropagation()}>
+      <div
+        className="modal ai-modal"
+        onMouseDown={(event) => {
+          event.stopPropagation();
+          // Clicking the modal surface (not a control) should never blur typing.
+          const target = event.target;
+          if (target instanceof Element && !target.closest('button, input, textarea, select, a')) {
+            event.preventDefault();
+          }
+        }}
+      >
         <header className="modal-head">
           <div>
             <span className="modal-kicker">{isTask ? 'AI · TASK CARD' : 'AI · TASK GROUP'}</span>
@@ -35,7 +73,7 @@ export default function AIGenerateModal({ mode = 'group', node, busy, onClose, o
           <label className="field">
             <span>{isEn ? t('aiModal.inputLabel') : '描述你要生成的内容'}</span>
             <textarea
-              autoFocus
+              ref={textareaRef}
               rows={4}
               value={prompt}
               onChange={(event) => setPrompt(event.target.value)}
@@ -46,7 +84,14 @@ export default function AIGenerateModal({ mode = 'group', node, busy, onClose, o
           </label>
           <div className="ai-examples">
             {examples.map((example) => (
-              <button key={example} className="chip" onClick={() => setPrompt(example)} disabled={busy}>
+              <button
+                key={example}
+                type="button"
+                className="chip"
+                onMouseDown={keepTextareaFocus}
+                onClick={keepTextareaFocus}
+                disabled={busy}
+              >
                 {example}
               </button>
             ))}

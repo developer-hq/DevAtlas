@@ -5,6 +5,7 @@ import { activityOf, formatActivity, isLive, statusMeta } from './status.js';
 import { FirstMessageBubble, useFirstMessageTip } from './FirstMessageTip.jsx';
 import { resolveMountedSkills } from './SkillLibraryPanel.jsx';
 import { useI18n } from './i18n.js';
+import { confirmDialog } from './confirm.js';
 
 // 复杂对话（自身 + 子 CC）的聚合状态：优先展示最需要用户注意的状态。
 const AGGREGATE_ORDER = ['waiting', 'running', 'starting', 'stopping', 'exited', 'stopped'];
@@ -126,8 +127,8 @@ export default function NodeCard({ data }) {
   const waitingCount = allConversations.filter((conv) => conv.status === 'waiting').length;
   const percent = Math.max(0, Math.min(100, Number(node.taskCard?.percent) || 0));
 
-  const requestDelete = () => {
-    if (window.confirm(t('node.deleteGroupConfirm', { title: node.title }))) {
+  const requestDelete = async () => {
+    if (await confirmDialog(t('node.deleteGroupConfirm', { title: node.title }))) {
       onDeleteNode?.(node.id);
     }
   };

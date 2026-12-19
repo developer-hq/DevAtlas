@@ -52,6 +52,10 @@ function wantsEnglish() {
 const SELF_TRIGGER_RE =
   /\/api\/flow|\/api\/conv-links|\/api\/conversations\/[^/\s"'`]+\/input|devatlas.*flow/i;
 
+// 全局主 Chat 的合法出口：master-ctl 与 /api/master/ 由人类审批门禁保护，
+// 不属于「自我递归触发」，即使 DEVATLAS_MASTER_CHAT=1 也应放行。
+const MASTER_CTL_RE = /master-ctl(?:\.js)?|\/api\/master(?:\/|["'`\s]|$)/i;
+
 function parseFlags(argv) {
   const flags = {};
   for (let i = 2; i < argv.length; i += 1) {
@@ -186,7 +190,11 @@ async function main() {
   const normalizedToolName = toolName.trim().toLowerCase();
   if (SHELL_TOOL_NAMES.has(normalizedToolName)) {
     const command = typeof toolInput.command === 'string' ? toolInput.command : '';
-    if (command && SELF_TRIGGER_RE.test(command)) {
+    // 全局主 Chat 允许调用 master-ctl / /api/master/：这些入口由 Human Approval
+    // Gate 统一把关；流控 / 终端输入等自我触发接口仍保持拦截。
+    const isMasterChat = process.env.DEVATLAS_MASTER_CHAT === '1';
+    const masterAllowed = isMasterChat && command && MASTER_CTL_RE.test(command);
+    if (command && !masterAllowed && SELF_TRIGGER_RE.test(command)) {
       deny(wantsEnglish() ? SELF_TRIGGER_DENY_REASON_EN : SELF_TRIGGER_DENY_REASON_ZH);
     }
   }

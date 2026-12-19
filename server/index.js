@@ -11,6 +11,7 @@ const workspaces = require('./workspaces');
 const images = require('./images');
 const claude = require('./claude');
 const { registry, normalizeCliType, isValidCliType } = require('./cli/registry');
+const { createCliInstaller } = require('./cli/installer');
 const ai = require('./ai');
 const workdoc = require('./workdoc');
 const { buildContext, buildExtractPrompt, hasTranscript } = require('./context');
@@ -19,6 +20,7 @@ const { createNotificationManager } = require('./notifications');
 const { createHandoffManager } = require('./handoff');
 const { createFlowController } = require('./flow');
 const { createTimelineTracker, makeTimelineSnippet } = require('./timeline');
+const { createMasterController } = require('./master');
 const naming = require('./naming');
 const summary = require('./summary');
 const skills = require('./skills');
@@ -210,6 +212,8 @@ async function startServer(options = {}) {
   let notifications = null;
   let flow = null;
   let timeline = null;
+  let master = null;
+  const cliInstaller = createCliInstaller({ registry, store, broadcast });
   const pty = createManager({
     broadcast,
     broadcastTerminal,
@@ -279,6 +283,7 @@ async function startServer(options = {}) {
   });
   timeline = createTimelineTracker({ store, pty, registry, broadcast });
   timeline.backfillExisting();
+  master = createMasterController({ store, workdoc, flow, broadcast });
   naming.init({ broadcast });
 
   // 每个任务组的文档初始化任务去重
@@ -474,6 +479,7 @@ async function startServer(options = {}) {
 
     handoff?.reset?.();
     flow?.reset?.();
+    master?.resetAll?.('workspace_switched');
     notifications?.clear?.();
     timeline?.reset?.();
     workdocJobs.clear();
@@ -781,6 +787,23 @@ async function startServer(options = {}) {
       hasAnyAiCli: result.hasAnyAiCli,
       defaultCli: state.settings?.defaultCli || 'claude',
     });
+  });
+
+  // ---------------- 一键安装伴随 AI CLI（CC / AGY / Codex） ----------------
+  app.get('/api/clis/install-status', (req, res) => {
+    res.json({ ok: true, job: cliInstaller.getStatus() });
+  });
+
+  app.post('/api/clis/install', (req, res) => {
+    const requested = Array.isArray(req.body?.clis) ? req.body.clis : [];
+    let result;
+    try {
+      result = cliInstaller.startInstall(requested);
+    } catch (error) {
+      return res.status(400).json({ ok: false, error: error.message || 'No valid CLI selected' });
+    }
+    if (!result.ok) return res.status(409).json(result);
+    res.json(result);
   });
 
   // ---------------- 多源 Skill 库（本地 + Claude Code / AGY / Codex / DSH 全局） ----------------
@@ -1625,6 +1648,81 @@ async function startServer(options = {}) {
     res.json({ ok: true, ...result, flowState: flow.getFlowSnapshot() });
   });
 
+  // ---------------- 全局主 Chat（Global Master Chat） ----------------
+  app.get('/api/master', (req, res) => {
+    res.json({
+      ok: true,
+      masterChat: store.getMasterChat(),
+      approvals: master.listApprovals(),
+    });
+  });
+
+  app.patch('/api/master', (req, res) => {
+    const patch = {};
+    if (req.body?.cliType !== undefined) {
+      if (!isValidCliType(req.body.cliType)) {
+        return res.status(400).json({ ok: false, error: '不支持的 CLI 类型' });
+      }
+      patch.cliType = normalizeCliType(req.body.cliType);
+    }
+    if (req.body?.requireApproval !== undefined) {
+      patch.requireApproval = req.body.requireApproval !== false;
+    }
+    if (req.body?.title !== undefined) {
+      const title = asString(req.body.title, 80).trim();
+      if (title) patch.title = title;
+    }
+    const masterChat = store.updateMasterChat(patch);
+    if (!masterChat) {
+      return res.status(500).json({ ok: false, error: '主 Chat 更新失败' });
+    }
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true, masterChat });
+  });
+
+  app.get('/api/master/overview', (req, res) => {
+    res.json({ ok: true, overview: master.getOverview() });
+  });
+
+  app.post('/api/master/actions', async (req, res) => {
+    try {
+      const result = await master.submitAction(req.body || {});
+      if (result && result.timedOut) return res.status(408).json(result);
+      if (result && result.rejected) return res.status(403).json(result);
+      if (result && result.ok === false && !result.pending) {
+        return res.status(500).json(result);
+      }
+      res.json(result);
+    } catch (error) {
+      res
+        .status(error && error.status ? error.status : 500)
+        .json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  app.get('/api/master/approvals', (req, res) => {
+    res.json({ ok: true, approvals: master.listApprovals() });
+  });
+
+  app.post('/api/master/approvals/clear', (req, res) => {
+    master.clearResolved();
+    res.json({ ok: true, approvals: master.listApprovals() });
+  });
+
+  app.post('/api/master/approvals/:id/approve', async (req, res) => {
+    const result = await master.approve(req.params.id);
+    if (!result.ok && result.status) return res.status(result.status).json(result);
+    if (!result.ok) return res.status(500).json(result);
+    res.json(result);
+  });
+
+  app.post('/api/master/approvals/:id/reject', (req, res) => {
+    const result = master.reject(req.params.id, req.body?.reason);
+    if (!result.ok && result.status) return res.status(result.status).json(result);
+    res.json(result);
+  });
+
   // ---------------- Agent 运行时间线（Gantt Roadmap） ----------------
   app.get('/api/timeline', (req, res) => {
     res.json({ ok: true, runs: timeline.listRuns() });
@@ -1831,6 +1929,21 @@ async function startServer(options = {}) {
       ws.send(JSON.stringify({ type: 'timeline-runs', runs: timeline.listRuns() }));
     } catch (error) {
       console.error('[timeline] initial push failed:', error.message);
+    }
+    // 恢复主 Chat 的待审批卡片，避免刷新后审批状态丢失。
+    try {
+      ws.send(JSON.stringify({ type: 'master-approvals', approvals: master.listApprovals() }));
+    } catch (error) {
+      console.error('[master] initial approvals push failed:', error.message);
+    }
+    // 同步进行中的 AI CLI 安装任务（刷新 / 重连后仍能看到实时进度）。
+    try {
+      const installJob = cliInstaller.getStatus();
+      if (installJob.running) {
+        ws.send(JSON.stringify({ type: 'cli-install', job: installJob }));
+      }
+    } catch (error) {
+      console.error('[cli-installer] initial status push failed:', error.message);
     }
 
     ws.on('message', (raw) => {

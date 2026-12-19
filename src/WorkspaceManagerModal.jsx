@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
 import { useI18n } from './i18n.js';
+import { confirmDialog } from './confirm.js';
 import './WorkspaceManagerModal.css';
 
 const ACCENT_COLORS = [
@@ -402,7 +403,7 @@ export default function WorkspaceManagerModal({
 
   const handleRemove = async (ws) => {
     if (ws.active || ws.id === activeId) return;
-    if (!window.confirm(t('workspace.removeConfirm', { name: ws.name || ws.root }))) return;
+    if (!(await confirmDialog(t('workspace.removeConfirm', { name: ws.name || ws.root })))) return;
     try {
       await api.deleteWorkspace(ws.id, { deleteData: false });
       await onRefresh?.();

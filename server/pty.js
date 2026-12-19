@@ -6,7 +6,7 @@ const store = require('./store');
 const workdoc = require('./workdoc');
 const images = require('./images');
 const { registry } = require('./cli/registry');
-const { buildContext, buildMinimalContext, writeSnapshot } = require('./context');
+const { buildContext, buildMinimalContext, buildMasterContext, writeSnapshot } = require('./context');
 
 const MAX_BUFFER = 900 * 1024;
 const MAX_LOG_BYTES = 24 * 1024 * 1024;
@@ -226,8 +226,13 @@ function createManager({
     if (!found) throw new Error('对话不存在');
     if (sessions.has(convId)) return { status: sessions.get(convId).status, reused: true };
 
-    const { node, conv } = found;
+    const { node, conv, isMaster } = found;
     const settings = store.get().settings;
+    // 全局主 Chat 开启人类审批时，强制关闭跳过权限，让 CLI 本身也走人工确认。
+    const effectiveSettings =
+      isMaster && conv.requireApproval !== false
+        ? { ...settings, skipPermissions: false, permissionMode: 'default' }
+        : settings;
     const provider = providerFor(conv);
     const info = provider.detect(provider.getCliOverride(settings));
     if (!info.found) throw new Error(info.hint || `未找到 ${provider.label}`);
@@ -250,7 +255,13 @@ function createManager({
     // 非 AI provider（Bash 终端）不注入任何 AI 上下文，也不写 context 快照文件。
     let contextText = '';
     let snapshotFile = '';
-    if (provider.isAiCli !== false) {
+    if (isMaster) {
+      // 全局主 Chat：注入权威的全局主控提示词，不写任务组工作文档。
+      if (provider.isAiCli !== false) {
+        contextText = buildMasterContext(conv);
+        snapshotFile = writeSnapshot(convId, contextText);
+      }
+    } else if (provider.isAiCli !== false) {
       // 多对话画布的子会话（派生新建或带入站连线）：只注入极简系统提示词，
       // 不再同步/塞入全局工作文档、任务卡与协作规则等冗余上下文。
       const isMinimalContext =
@@ -271,12 +282,19 @@ function createManager({
       conv,
       node,
       cwd,
-      settings,
+      settings: effectiveSettings,
       contextText,
       snapshotFile,
       resume,
       info,
     });
+
+    if (isMaster) {
+      if (!spec.env || typeof spec.env !== 'object') spec.env = { ...process.env };
+      spec.env.DEVATLAS_MASTER_CHAT = '1';
+      spec.env.DEVATLAS_MASTER_APPROVAL =
+        conv.requireApproval !== false ? 'required' : 'auto';
+    }
 
     const cols = Math.max(20, Math.min(400, Number(options.cols) || 108));
     const rows = Math.max(6, Math.min(200, Number(options.rows) || 30));

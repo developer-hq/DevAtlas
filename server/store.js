@@ -86,6 +86,82 @@ function isEnglish() {
   return getLanguage(state) === 'en';
 }
 
+// ---------------- 全局主 Chat（Global Master Chat） ----------------
+
+const MASTER_CONV_ID = 'master-chat';
+const MASTER_NODE_ID = '__master__';
+const LIVE_CONV_STATUSES = ['running', 'starting', 'waiting', 'stopping'];
+
+/**
+ * 归一化 state.masterChat：主 Chat 是挂在工作区右侧栏的虚拟会话，
+ * 不属于任何真实任务组，必须独立于 nodes 持久化。
+ * 冷启动时仍在运行的临时状态统一回收为 stopped。
+ */
+function defaultMasterChat(existing = null, settingsOverride = null) {
+  const source = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : null;
+  const settings =
+    settingsOverride && typeof settingsOverride === 'object'
+      ? settingsOverride
+      : (state && state.settings) || {};
+  const langSource = settingsOverride ? { settings } : state;
+  const en = getLanguage(langSource) === 'en';
+  const cliType = normalizeCliType(source?.cliType || settings.defaultCli || 'claude');
+  let status =
+    source && typeof source.status === 'string' && source.status ? source.status : 'idle';
+  if (LIVE_CONV_STATUSES.includes(status)) status = 'stopped';
+  const existingSession =
+    typeof source?.sessionId === 'string' ? source.sessionId.trim() : '';
+  return {
+    id: MASTER_CONV_ID,
+    isMaster: true,
+    title:
+      source && typeof source.title === 'string' && source.title.trim()
+        ? source.title
+        : en
+          ? 'Global Master Chat'
+          : '全局主 Chat',
+    // 主 Chat 标题固定，不允许被自动命名器覆盖成普通会话标题。
+    titleSource: 'manual',
+    cliType,
+    sessionId: existingSession || (cliType === 'claude' ? crypto.randomUUID() : ''),
+    status,
+    startedBefore: Boolean(source?.startedBefore),
+    lastExitCode: source?.lastExitCode ?? null,
+    // 默认开启人类审批门禁：所有全局变更必须由人类确认。
+    requireApproval: source?.requireApproval === false ? false : true,
+    createdAt: source?.createdAt || new Date().toISOString(),
+    lastActiveAt: source?.lastActiveAt || null,
+    startedAt: source?.startedAt || null,
+    firstPrompt: typeof source?.firstPrompt === 'string' ? source.firstPrompt : '',
+  };
+}
+
+function buildVirtualMasterNode(st) {
+  return {
+    id: MASTER_NODE_ID,
+    title: isEnglish() ? 'Global Workspace Master' : '全局工作区主控',
+    subtitle: 'MASTER',
+    cwd: '',
+    workdoc: '',
+    skills: Array.isArray(st.project?.pinnedSkills) ? st.project.pinnedSkills : [],
+    conversations: [st.masterChat],
+    isMaster: true,
+  };
+}
+
+function getMasterChat() {
+  const st = get();
+  if (!st.masterChat || typeof st.masterChat !== 'object' || Array.isArray(st.masterChat)) {
+    st.masterChat = defaultMasterChat(st.masterChat, st.settings);
+  }
+  return st.masterChat;
+}
+
+function updateMasterChat(patch = {}) {
+  return updateConversation(MASTER_CONV_ID, patch);
+}
+
+
 function defaultGroupTitle() {
   return isEnglish() ? 'New Task Group' : '新任务组';
 }
@@ -406,6 +482,7 @@ function normalize(raw) {
     workspaces,
     nodes: sanitizeCanvasNodes(rawCanvas.nodes),
   };
+  next.masterChat = defaultMasterChat(next.masterChat, next.settings);
   return next;
 }
 
@@ -522,7 +599,14 @@ function findNode(nodeId) {
 }
 
 function findConversation(convId) {
-  for (const node of get().nodes) {
+  const st = get();
+  if (!st.masterChat || typeof st.masterChat !== 'object') {
+    st.masterChat = defaultMasterChat(st.masterChat, st.settings);
+  }
+  if (st.masterChat && convId === st.masterChat.id) {
+    return { node: buildVirtualMasterNode(st), conv: st.masterChat, isMaster: true };
+  }
+  for (const node of st.nodes) {
     const conv = node.conversations.find((item) => item.id === convId);
     if (conv) return { node, conv };
   }
@@ -717,11 +801,14 @@ function updateConversation(convId, patch) {
     'firstMessageAt',
     'windowMode',
     'sessionId',
+    'requireApproval',
   ];
   for (const key of allowed) {
     if (patch[key] !== undefined) {
       if (key === 'sessionId') {
         conv.sessionId = typeof patch.sessionId === 'string' ? patch.sessionId.trim() : '';
+      } else if (key === 'requireApproval') {
+        conv.requireApproval = patch.requireApproval !== false;
       } else {
         conv[key] = key === 'windowMode' && patch[key] !== 'multi' ? 'single' : patch[key];
       }
@@ -729,7 +816,9 @@ function updateConversation(convId, patch) {
   }
   if (patch.cliType !== undefined && isValidCliType(patch.cliType)) {
     const nextCli = normalizeCliType(patch.cliType);
-    if (!conv.startedBefore) {
+    // 全局主 Chat 是虚拟会话，允许随时切换 CLI（切换后旧 sessionId 立即失效）。
+    const canSwitch = !conv.startedBefore || conv.id === MASTER_CONV_ID;
+    if (canSwitch) {
       const changed = conv.cliType !== nextCli;
       conv.cliType = nextCli;
       if (changed) conv.sessionId = nextCli === 'claude' ? crypto.randomUUID() : '';
@@ -1005,6 +1094,14 @@ function claimedSessionIds(cliType, excludeConvId = '') {
       if (!sessionId) continue;
       if (excludeConvId && conv.id === excludeConvId) continue;
       if (normalizeCliType(conv.cliType) === target) claimed.add(sessionId);
+    }
+  }
+  const master = get().masterChat;
+  if (master && (!excludeConvId || master.id !== excludeConvId)) {
+    const masterSession =
+      typeof master.sessionId === 'string' ? master.sessionId.trim() : '';
+    if (masterSession && normalizeCliType(master.cliType) === target) {
+      claimed.add(masterSession);
     }
   }
   return claimed;
@@ -1307,6 +1404,11 @@ function removeTimelineRunsForConv(convId) {
 
 module.exports = {
   MAX_TIMELINE_RUNS,
+  MASTER_CONV_ID,
+  MASTER_NODE_ID,
+  defaultMasterChat,
+  getMasterChat,
+  updateMasterChat,
   getLanguage,
   normalizeLanguageSetting,
   ROOT,

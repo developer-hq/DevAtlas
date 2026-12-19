@@ -73,10 +73,14 @@ export default function CliSetupSuggestionModal({
   onRecheck,
   onUseBash,
   onClose,
+  installJob = null,
+  onInstallClis,
 }) {
   const { t, isEn } = useI18n();
   const [copied, setCopied] = useState(null);
   const copyTimer = useRef(null);
+  const logRef = useRef(null);
+  const prevInstallRunning = useRef(false);
 
   useEffect(() => {
     if (!open) {
@@ -86,6 +90,18 @@ export default function CliSetupSuggestionModal({
   }, [open]);
 
   useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+
+  // 安装日志自动滚动到底部，实时展示进度。
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
+  }, [installJob?.logs, open]);
+
+  // 安装从 running -> 结束 时自动重新检测 CLI。
+  useEffect(() => {
+    const running = Boolean(installJob?.running);
+    if (prevInstallRunning.current && !running) onRecheck?.();
+    prevInstallRunning.current = running;
+  }, [installJob?.running, onRecheck]);
 
   if (!open) return null;
 
@@ -124,6 +140,16 @@ export default function CliSetupSuggestionModal({
 
   const title = noneInstalled ? t('cliSetup.title') : t('cliSetup.subtitle');
 
+  // 每个 CLI 是否已安装；用于卡片状态、未安装列表与一键全装按钮。
+  const foundById = {};
+  for (const item of cards) {
+    const entry = cliEntry(clis, item.id);
+    foundById[item.id] = noneInstalled ? false : entry ? entry.found !== false : true;
+  }
+  const missingIds = cards.filter((item) => !foundById[item.id]).map((item) => item.id);
+  const installRunning = Boolean(installJob?.running);
+  const canInstall = typeof onInstallClis === 'function';
+
   const copyCommand = async (id, command) => {
     const ok = await copyText(command);
     if (!ok) return;
@@ -152,6 +178,31 @@ export default function CliSetupSuggestionModal({
         </header>
 
         <div className="modal-body cli-setup-body">
+          <div className={`cli-setup-companion-bar${missingIds.length === 0 ? ' ready' : ''}`}>
+            <div className="cli-setup-companion-text">
+              <strong>{t('cliSetup.companionTitle')}</strong>
+              <span>
+                {missingIds.length === 0
+                  ? isEn
+                    ? 'Claude Code (cc), Antigravity (agy), and OpenAI Codex are all installed on this machine. You can update or reinstall any of them anytime.'
+                    : '本机已安装全部 3 个 AI CLI（Claude Code / Antigravity agy / Codex），可随时一键更新或重装。'
+                  : t('cliSetup.companionLead')}
+              </span>
+            </div>
+            {missingIds.length > 0 ? (
+              <button
+                type="button"
+                className="btn primary cli-install-all-btn"
+                disabled={installRunning || !canInstall}
+                onClick={() => onInstallClis?.(missingIds)}
+              >
+                🚀 {t('cliSetup.installAllMissing', { count: missingIds.length })}
+              </button>
+            ) : (
+              <span className="cli-setup-companion-ready">✓ {t('cliSetup.allInstalled')}</span>
+            )}
+          </div>
+
           {noneInstalled ? (
             <p className="cli-setup-lead">
               {isEn
@@ -166,21 +217,22 @@ export default function CliSetupSuggestionModal({
                 ? ' (you can even install the CLI from inside it).'
                 : ' 使用（甚至直接在 Bash 终端里完成安装）。'}
             </p>
-          ) : (
+          ) : missingIds.length > 0 ? (
             <p className="cli-setup-lead">
               {isEn
-                ? 'The AI CLI required by this chat is not ready. Below are the install and login steps for each tool; when finished, click “Recheck CLI” to continue. You can also use a '
-                : '这个对话需要的 AI CLI 尚未就绪。下面是各工具的安装与登录方式，完成后点击「重新检测 CLI」即可继续；也可以先改用 '}
+                ? 'Some AI CLIs are not ready yet. Use one-click install above or install individually below, then click “Recheck CLI”. You can also use a '
+                : '部分 AI CLI 尚未就绪。可直接点上方一键全装，或按需单独安装后点击「重新检测 CLI」；也可以先改用 '}
               <strong>{isEn ? 'Bash terminal' : 'Bash 终端'}</strong>
               {isEn ? ' for now.' : '。'}
             </p>
-          )}
+          ) : null}
 
           <div className="cli-setup-list">
             {cards.map((item) => {
-              const entry = cliEntry(clis, item.id);
-              const found = noneInstalled ? false : entry ? entry.found !== false : true;
+              const found = foundById[item.id];
               const command = installCommand(item.id, isEn);
+              const installState = installJob?.results?.[item.id];
+              const installingThis = installState?.status === 'running';
               return (
                 <section className="cli-setup-card" key={item.id}>
                   <div className="cli-setup-card-head">
@@ -191,21 +243,47 @@ export default function CliSetupSuggestionModal({
                       <strong className="cli-setup-card-name">{item.name}</strong>
                       <span className="cli-setup-card-sub">{item.sub}</span>
                     </div>
-                    <span className={`cli-setup-status ${found ? 'ok' : 'missing'}`}>
-                      {found ? t('cliSetup.installed') : t('cliSetup.notInstalled')}
+                    <span className="cli-setup-status-wrap">
+                      <span className={`cli-setup-status ${found ? 'ok' : 'missing'}`}>
+                        {found ? t('cliSetup.installed') : t('cliSetup.notInstalled')}
+                      </span>
+                      {installState && (
+                        <span className={`cli-install-pill ${installState.status}`}>
+                          {installState.status === 'running'
+                            ? t('cliSetup.installing')
+                            : installState.status === 'ok'
+                              ? 'OK'
+                              : 'FAILED'}
+                        </span>
+                      )}
                     </span>
                   </div>
 
                   <div className="cli-setup-cmd-row">
                     <code className="cli-setup-cmd">{command}</code>
-                    <button
-                      type="button"
-                      className="btn tiny"
-                      onClick={() => copyCommand(item.id, command)}
-                      title={t('cliSetup.copyCommand')}
-                    >
-                      {copied === item.id ? t('cliSetup.copied') : t('cliSetup.copy')}
-                    </button>
+                    <div className="cli-setup-card-actions">
+                      <button
+                        type="button"
+                        className="btn tiny"
+                        onClick={() => copyCommand(item.id, command)}
+                        title={t('cliSetup.copyCommand')}
+                      >
+                        {copied === item.id ? t('cliSetup.copied') : t('cliSetup.copy')}
+                      </button>
+                      <button
+                        type="button"
+                        className={`btn tiny${found ? '' : ' primary'}`}
+                        disabled={installRunning || !canInstall}
+                        onClick={() => onInstallClis?.([item.id])}
+                        title={command}
+                      >
+                        {installingThis
+                          ? t('cliSetup.installing')
+                          : found
+                            ? t('cliSetup.reinstallOne')
+                            : t('cliSetup.installOne')}
+                      </button>
+                    </div>
                   </div>
 
                   <p className="cli-setup-hint">{item.hint}</p>
@@ -213,6 +291,18 @@ export default function CliSetupSuggestionModal({
               );
             })}
           </div>
+
+          {installJob && (installJob.running || installJob.logs) && (
+            <div className="cli-install-log-block">
+              <div className="cli-install-log-title">
+                {t('cliSetup.installLogTitle')}
+                {installJob.running && installJob.current ? ` · ${installJob.current}` : ''}
+              </div>
+              <pre className="cli-install-log" ref={logRef}>
+                {installJob.logs || '…'}
+              </pre>
+            </div>
+          )}
         </div>
 
         <footer className="modal-foot cli-setup-foot">

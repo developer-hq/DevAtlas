@@ -16,6 +16,7 @@ import {
 } from '@xyflow/react';
 import NodeCard from './NodeCard.jsx';
 import NotificationPanel from './NotificationPanel.jsx';
+import { confirmDialog } from './confirm.js';
 import TodoList from './TodoList.jsx';
 import SchematicFlowEdge, {
   schematicCoreColor,
@@ -465,9 +466,9 @@ export default function Canvas({
         const node = (state.nodes || []).find((item) => item.id === selectedNodeId);
         if (!node) return;
         event.preventDefault();
-        if (window.confirm(t('node.deleteGroupConfirm', { title: node.title }))) {
-          onDeleteNode(node.id);
-        }
+        confirmDialog(t('node.deleteGroupConfirm', { title: node.title })).then((confirmed) => {
+          if (confirmed) onDeleteNode(node.id);
+        });
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -945,7 +946,7 @@ export default function Canvas({
               <div className="context-sep" />
               <button
                 className="danger"
-                onClick={() => {
+                onClick={async () => {
                   setMenu(null);
                   const conv = menuConvEntry.conv;
                   const childCount = (state.nodes || []).reduce(
@@ -958,7 +959,7 @@ export default function Canvas({
                   );
                   const extra =
                     childCount > 0 ? t('node.deleteChatConfirmExtra', { count: childCount }) : '';
-                  if (window.confirm(t('node.deleteChatConfirm', { title: conv.title, extra }))) {
+                  if (await confirmDialog(t('node.deleteChatConfirm', { title: conv.title, extra }))) {
                     onDeleteConversation(conv);
                   }
                 }}
@@ -1067,9 +1068,9 @@ export default function Canvas({
                 <div className="context-sep" />
                 <button
                   className="danger"
-                  onClick={() => {
+                  onClick={async () => {
                     setMenu(null);
-                    if (window.confirm(t('node.deleteGroupConfirmShort', { title: menuNode.title }))) {
+                    if (await confirmDialog(t('node.deleteGroupConfirmShort', { title: menuNode.title }))) {
                       onDeleteNode(menuNode.id);
                     }
                   }}

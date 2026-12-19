@@ -26,6 +26,156 @@ function workdocCommands(node) {
   };
 }
 
+function masterCommand() {
+  const cli = resolveUnpackedPath('bin', 'master-ctl.js');
+  const runner = isElectronRuntime() ? `"${resolveNodeExecutable()}"` : 'node';
+  return `${runner} "${cli}"`;
+}
+
+const MASTER_ACTION_REFERENCE = [
+  'create-node {"title","subtitle","color","cwd","x","y","taskCard","skills"}',
+  'update-node {"nodeId","patch":{title,subtitle,color,cwd,x,y,taskCard,skills}}',
+  'delete-node {"nodeId"}',
+  'create-edge {"source","target"}',
+  'delete-edge {"edgeId"}',
+  'create-chat {"nodeId","title","cliType"}',
+  'delete-chat {"convId"}',
+  'create-flow {"sourceConvId","targetConvId","instruction","autoActivate"}',
+  'activate-flow {"linkId"}',
+  'delete-flow {"linkId"}',
+  'update-global-workdoc {"content","mode":"append"|"replace"}',
+  'update-task-workdoc {"nodeId","content","mode":"append"|"replace"}',
+  'add-todo {"text","groupId"}',
+  'toggle-todo {"todoId","done"}',
+  'delete-todo {"todoId"}',
+  'update-project-skills {"skills":[...]}',
+];
+
+/**
+ * 全局主 Chat 的系统提示词：赋予对整个 DevAtlas 工作区的权威，
+ * 并明确所有全局变更必须通过 master-ctl.js 走人类审批门禁。
+ */
+function buildMasterContext(conv) {
+  const state = store.get();
+  const en = store.getLanguage(state) === 'en';
+  const project = state.project || {};
+  const root = project.root || '';
+  const cmd = masterCommand();
+  const requireApproval = !conv || conv.requireApproval !== false;
+  const nodes = Array.isArray(state.nodes) ? state.nodes : [];
+  const edges = Array.isArray(state.edges) ? state.edges : [];
+  const links = (Array.isArray(state.convLinks) ? state.convLinks : []).filter(
+    (link) => (link.kind || 'context') === 'flow'
+  );
+  const todos = Array.isArray(state.todos) ? state.todos : [];
+  const pendingTodos = todos.filter((todo) => !todo.done).length;
+  const titleById = new Map(nodes.map((node) => [node.id, node.title]));
+  const convTitleById = new Map();
+  for (const node of nodes) {
+    for (const item of node.conversations || []) convTitleById.set(item.id, item.title);
+  }
+
+  const nodeLines = nodes.slice(0, 60).flatMap((node) => {
+    const card = node.taskCard || {};
+    const header =
+      en
+        ? `- "${node.title}" (id: ${node.id}) · progress ${card.percent || 0}% · cwd: ${node.cwd || '.'} · workdoc: ${workdoc.fileFor(node) || '(none)'}`
+        : `- 「${node.title}」（id: ${node.id}）· 进度 ${card.percent || 0}% · 工作目录：${node.cwd || '.'} · 文档：${workdoc.fileFor(node) || '（无）'}`;
+    const chats = (node.conversations || []).map((item) =>
+      en
+        ? `  - chat "${item.title}" (id: ${item.id}, cli: ${item.cliType}, status: ${item.status})`
+        : `  - 对话「${item.title}」（id: ${item.id}，cli：${item.cliType}，状态：${item.status}）`
+    );
+    return [header, ...chats];
+  });
+
+  const edgeLines = edges.map(
+    (edge) =>
+      `- ${titleById.get(edge.source) || edge.source} (${edge.source}) -> ${
+        titleById.get(edge.target) || edge.target
+      } (${edge.target})`
+  );
+
+  const linkLines = links.map(
+    (link) =>
+      `- ${convTitleById.get(link.sourceConvId) || link.sourceConvId} (${link.sourceConvId}) -> ${
+        convTitleById.get(link.targetConvId) || link.targetConvId
+      } (${link.targetConvId}) · state: ${link.flowState || 'idle'} · fires: ${
+        link.flowFireCount || 0
+      }/${link.flowMaxFires || 1}`
+  );
+
+  const count = en
+    ? `${nodes.length} task groups · ${edges.length} dependency edges · ${links.length} A2A flow links · ${pendingTodos} pending TODOs`
+    : `${nodes.length} 个任务组 · ${edges.length} 条依赖连线 · ${links.length} 条 A2A 流控连线 · ${pendingTodos} 项未完成待办`;
+
+  const globalFile = globalDocPath();
+
+  if (en) {
+    return [
+      `You are the DevAtlas Global Master Chat, living in the right sidebar with full authority over the entire active DevAtlas workspace.`,
+      'You can inspect and modify everything: task groups and their task cards/fields/progress, dependency edges, chats, A2A flow links, the global and per-task workdocs, TODOs, and project-level pinned skills. Worker chats are scoped to one task group; you are not — but changes must still respect the user intent and stay inside the project root.',
+      '## Live Workspace Snapshot',
+      `- Project: ${project.name || ''}`,
+      `- Root: ${root}`,
+      `- Global workdoc: ${globalFile}`,
+      `- Master chat: ${conv?.id || 'master-chat'} (cli: ${conv?.cliType || 'claude'}, approval: ${requireApproval ? 'required' : 'auto'})`,
+      `- Totals: ${count}`,
+      '### Task Groups',
+      ...(nodeLines.length ? nodeLines : ['- (empty workspace)']),
+      '### Dependency Edges (nodeId -> nodeId)',
+      ...(edgeLines.length ? edgeLines : ['- (none)']),
+      '### A2A Flow Links (conversation -> conversation)',
+      ...(linkLines.length ? linkLines : ['- (none)']),
+      '## Global Action CLI (the only supported way to mutate the workspace)',
+      `- Inspect the live overview: \`${cmd} overview\``,
+      `- Execute an action: \`${cmd} action <action> --summary "short human summary" --json '<payloadJson>'\``,
+      '  Payload may also come from `--json-file <path>` or stdin with `--stdin`.',
+      'Supported actions (exact payload keys):',
+      ...MASTER_ACTION_REFERENCE.map((item) => `- ${item}`),
+      '## Human Approval Gate',
+      requireApproval
+        ? 'Approval mode is ON: every global mutation submitted through `master-ctl.js action ...` pauses and shows an approval card in the DevAtlas right sidebar. The human must Approve or Reject before it executes, and the CLI blocks until then (or times out). Always explain your plan briefly before submitting mutations. If an action is rejected, respect the decision and ask how the user wants to proceed instead of retrying blindly.'
+        : 'Approval mode is OFF: global mutations execute immediately. Still explain what you are about to do before running a batch of changes.',
+      '## Working Rules',
+      '- Read the overview first, then submit one clear action at a time with an accurate summary.',
+      '- Keep all file reads/writes inside the project root; never edit the .devatlas data directory directly.',
+      '- Prefer describing the intended change in chat before submitting irreversible actions (delete-node / delete-chat / delete-flow).',
+    ].join('\n');
+  }
+
+  return [
+    '你是 DevAtlas 的「全局主 Chat」（Global Master Chat），位于右侧栏，拥有检查并修改整个活动 DevAtlas 工作区的最高权限。',
+    '你可以操作：任务组及其任务卡字段与进度、依赖连线、对话、A2A 流控连线、全局与单任务工作文档、待办（TODO）、以及项目级挂载 Skills。普通 Worker 对话只负责单个任务组，而你不受此限制；但任何修改都应符合用户意图，并且所有读写必须限制在项目根目录内。',
+    '## 当前工作区实时快照',
+    `- 项目：${project.name || ''}`,
+    `- 根目录：${root}`,
+    `- 全局工作文档：${globalFile}`,
+    `- 主 Chat：${conv?.id || 'master-chat'}（cli：${conv?.cliType || 'claude'}，审批：${requireApproval ? 'required' : 'auto'}）`,
+    `- 汇总：${count}`,
+    '### 任务组',
+    ...(nodeLines.length ? nodeLines : ['- （空工作区）']),
+    '### 依赖连线（nodeId -> nodeId）',
+    ...(edgeLines.length ? edgeLines : ['- （无）']),
+    '### A2A 流控连线（conversation -> conversation）',
+    ...(linkLines.length ? linkLines : ['- （无）']),
+    '## 全局操作 CLI（唯一支持的工作区变更方式）',
+    `- 查看实时概览：\`${cmd} overview\``,
+    `- 执行动作：\`${cmd} action <action> --summary "简短的人类可读说明" --json '<payloadJson>'\``,
+    '  载荷也可用 `--json-file <path>` 读取文件，或用 `--stdin` 从标准输入读取。',
+    '支持的动作（payload 键名必须精确匹配）：',
+    ...MASTER_ACTION_REFERENCE.map((item) => `- ${item}`),
+    '## 人类审批模式',
+    requireApproval
+      ? '审批模式已开启：每一次通过 `master-ctl.js action ...` 提交的全局变更都会暂停，并在 DevAtlas 右侧栏显示审批卡，必须由人类 Approve / Reject 后才会执行，CLI 会阻塞等待（或超时）。提交变更前请先用一两句话说明你的计划；如果人类拒绝，请尊重决定并询问接下来希望如何处理，不要盲目重试。'
+      : '审批模式已关闭：全局变更会立即执行。即便如此，批量修改前仍请先说明将要做什么。',
+    '## 工作约定',
+    '- 先读概览，再逐条提交语义清晰的 action，并填写准确的人类可读 summary。',
+    '- 所有文件读写限制在项目根目录内，禁止直接修改 .devatlas 数据目录。',
+    '- 对不可逆操作（delete-node / delete-chat / delete-flow）先说明意图再提交。',
+  ].join('\n');
+}
+
 function line(label, value, separator = '：') {
   const text = String(value ?? '').trim();
   return text ? `- ${label}${separator}${text}` : null;
@@ -454,6 +604,7 @@ function hasTranscript(file) {
 module.exports = {
   buildContext,
   buildMinimalContext,
+  buildMasterContext,
   writeSnapshot,
   buildExtractPrompt,
   buildBatchExtractPrompt,

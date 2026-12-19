@@ -11,6 +11,8 @@ import CliSetupSuggestionModal from './CliSetupSuggestionModal.jsx';
 import RoadmapDrawer, { isRunLive } from './RoadmapDrawer.jsx';
 import { SkillLibraryModal, toggleSkillSelector } from './SkillLibraryPanel.jsx';
 import WorkspaceManagerModal from './WorkspaceManagerModal.jsx';
+import ConfirmDialog from './ConfirmDialog.jsx';
+import { confirmDialog } from './confirm.js';
 import { api, cliMeta, isValidCliType } from './api.js';
 import { isLive } from './status.js';
 import { getLang, normalizeLang, t as tGlobal, useI18n } from './i18n.js';
@@ -19,9 +21,53 @@ const IS_MAC =
   typeof navigator !== 'undefined' &&
   /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent || '');
 const MOD_KEY = IS_MAC ? '⌘' : 'Ctrl+';
+
+// Desktop shell detection, resolved once at module load (preload runs first).
+const desktopApi = typeof window !== 'undefined' ? window.devatlasDesktop : null;
+const isDesktop = Boolean(desktopApi?.isDesktop);
+const desktopPlatform = isDesktop ? desktopApi?.platform || '' : '';
+const hasCustomTitlebar = Boolean(isDesktop && desktopApi?.hasCustomTitlebar);
+const desktopClasses = [
+  isDesktop ? 'is-desktop' : '',
+  hasCustomTitlebar ? 'has-custom-titlebar' : '',
+  desktopPlatform === 'win32' ? 'is-desktop-win' : '',
+  desktopPlatform === 'darwin' ? 'is-desktop-mac' : '',
+]
+  .filter(Boolean)
+  .join(' ');
+
 const CLI_STORAGE_KEY = 'devatlas.cliType';
 const ROADMAP_OPEN_KEY = 'devatlas.roadmap.open';
 const ROADMAP_HEIGHT_KEY = 'devatlas.roadmap.height';
+const INSPECTOR_TAB_KEY = 'devatlas.inspector.tab';
+const INSPECTOR_WIDTH_KEY = 'devatlas.inspector.width';
+const INSPECTOR_MIN_WIDTH = 340;
+const INSPECTOR_MAX_WIDTH = 760;
+const INSPECTOR_DEFAULT_WIDTH = 420;
+
+function clampInspectorWidth(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return INSPECTOR_DEFAULT_WIDTH;
+  return Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, Math.round(number)));
+}
+
+function readInspectorTab() {
+  try {
+    const value = localStorage.getItem(INSPECTOR_TAB_KEY);
+    return value === 'inspector' ? 'inspector' : 'master';
+  } catch {
+    return 'master';
+  }
+}
+
+function readInspectorWidth() {
+  try {
+    const value = localStorage.getItem(INSPECTOR_WIDTH_KEY);
+    return value == null ? INSPECTOR_DEFAULT_WIDTH : clampInspectorWidth(value);
+  } catch {
+    return INSPECTOR_DEFAULT_WIDTH;
+  }
+}
 
 function readStoredCli() {
   try {
@@ -178,6 +224,13 @@ export default function App() {
   const [dockOpen, setDockOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  // 右侧栏：主 Chat / 详情 双标签 + 可拖拽宽度（localStorage 持久化）。
+  const [rightTab, setRightTab] = useState(readInspectorTab);
+  const [inspectorWidth, setInspectorWidth] = useState(readInspectorWidth);
+  // 全局主 Chat：人类审批队列与启停忙碌状态。
+  const [masterApprovals, setMasterApprovals] = useState([]);
+  const [masterBusy, setMasterBusy] = useState(false);
+  const [masterEpoch, setMasterEpoch] = useState(0);
   const [todoOpen, setTodoOpen] = useState(() => {
     try {
       return localStorage.getItem('devatlas.todo.open') !== '0';
@@ -199,7 +252,12 @@ export default function App() {
   const [epoch, setEpoch] = useState(0);
   const [cliSetupOpen, setCliSetupOpen] = useState(false);
   const [cliRechecking, setCliRechecking] = useState(false);
+  // 一键安装 CC / AGY / Codex 的实时任务状态（来自 REST 与 WebSocket 推送）。
+  const [cliInstallJob, setCliInstallJob] = useState(null);
   const setupAutoShownRef = useRef(false);
+  const companionAutoShownRef = useRef(false);
+  const cliInstallWasRunningRef = useRef(false);
+  const cliRecheckInFlightRef = useRef(null);
   const [handoffLocks, setHandoffLocks] = useState({});
   // 聊天级 A2A 流控遥测：{ activeByTarget, queues, pausedTargets, guards }。
   // 后端未上线时保持 null，画布按 idle 纯色集成电路渲染。
@@ -244,6 +302,16 @@ export default function App() {
   // 至少有一个可用 AI CLI 才允许 AI 生成；shell 不计入。
   const hasAnyAiCli = clis ? anyAiCliFound(clis) : true;
 
+  // 尚未安装的 AI CLI（只统计后端明确上报 found === false 的项）。
+  const missingCliIds = useMemo(() => {
+    if (!clis) return [];
+    const byId = clis.byId || (Array.isArray(clis) ? buildCliIndex(clis) : null);
+    return AI_CLI_IDS.filter((id) => {
+      const entry = byId ? byId[id] : clis[id];
+      return Boolean(entry) && entry.found === false;
+    });
+  }, [clis]);
+
   const notify = useCallback((message, tone = 'error') => {
     window.clearTimeout(toastTimer.current);
     setToast({ message, tone });
@@ -266,7 +334,7 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [next, info, cliInfo, notifInfo, flowInfo, timelineInfo, skillsInfo, wsInfo] =
+      const [next, info, cliInfo, notifInfo, flowInfo, timelineInfo, skillsInfo, wsInfo, masterInfo] =
         await Promise.all([
           api.getState(),
           api.getClaude(),
@@ -282,9 +350,16 @@ export default function App() {
           api.getSkills().catch(() => null),
           // 项目 / 工作区列表。
           api.listWorkspaces().catch(() => null),
+          // 全局主 Chat 的人类审批队列（后端未上线时按空列表处理）。
+          api.getMasterApprovals().catch(() => null),
         ]);
       setState(next);
       setClaude(info);
+      if (masterInfo && Array.isArray(masterInfo.approvals)) {
+        setMasterApprovals(masterInfo.approvals);
+      } else if (Array.isArray(masterInfo)) {
+        setMasterApprovals(masterInfo);
+      }
       if (skillsInfo && skillsInfo.ok) setSkillCatalog(skillsInfo);
       if (wsInfo && Array.isArray(wsInfo.workspaces)) setWorkspaceData(wsInfo);
       const nextClis = normalizeClis(cliInfo);
@@ -342,6 +417,22 @@ export default function App() {
     } catch {}
   }, []);
 
+  const changeRightTab = useCallback((tab) => {
+    const next = tab === 'inspector' ? 'inspector' : 'master';
+    setRightTab(next);
+    try {
+      localStorage.setItem(INSPECTOR_TAB_KEY, next);
+    } catch {}
+  }, []);
+
+  const resizeInspector = useCallback((value) => {
+    const next = clampInspectorWidth(value);
+    setInspectorWidth(next);
+    try {
+      localStorage.setItem(INSPECTOR_WIDTH_KEY, String(next));
+    } catch {}
+  }, []);
+
   const timelineActiveCount = useMemo(
     () => timelineRuns.reduce((sum, run) => sum + (isRunLive(run) ? 1 : 0), 0),
     [timelineRuns]
@@ -390,20 +481,92 @@ export default function App() {
     setCliSetupOpen(true);
   }, [clis, hasAnyAiCli]);
 
-  const recheckClis = useCallback(async () => {
-    setCliRechecking(true);
+  // 首次启动时只要还有未安装的 AI CLI，就顺道提示「一键全装」。
+  // 用户关闭后写入 devatlas.cliCompanion.dismissed，后续启动不再打扰。
+  useEffect(() => {
+    if (!clis || setupAutoShownRef.current || companionAutoShownRef.current) return;
+    if (missingCliIds.length === 0) return;
+    let dismissed = false;
     try {
-      const info = await api.getClis(true);
-      const next = normalizeClis(info);
-      if (next) setClis(next);
-      if (next && anyAiCliFound(next)) notify(tGlobal('topbar.cliDetectedOk'), 'ok');
-      else notify(tGlobal('topbar.cliDetectedNone'), 'info');
-    } catch (error) {
-      notify(error.message);
-    } finally {
-      setCliRechecking(false);
-    }
+      dismissed = localStorage.getItem('devatlas.cliCompanion.dismissed') === '1';
+    } catch {}
+    if (dismissed) return;
+    companionAutoShownRef.current = true;
+    setCliSetupOpen(true);
+  }, [clis, missingCliIds.length]);
+
+  const recheckClis = useCallback(() => {
+    // 合并并发重新检测（弹窗自动触发与 App 安装完成回调可能同时发生）。
+    if (cliRecheckInFlightRef.current) return cliRecheckInFlightRef.current;
+    const task = (async () => {
+      setCliRechecking(true);
+      try {
+        const info = await api.getClis(true);
+        const next = normalizeClis(info);
+        if (next) setClis(next);
+        if (next && anyAiCliFound(next)) notify(tGlobal('topbar.cliDetectedOk'), 'ok');
+        else notify(tGlobal('topbar.cliDetectedNone'), 'info');
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setCliRechecking(false);
+        cliRecheckInFlightRef.current = null;
+      }
+    })();
+    cliRecheckInFlightRef.current = task;
+    return task;
   }, [notify]);
+
+  // 启动一键安装；HTTP 返回后由 WebSocket 持续推送实时进度。
+  const installClis = useCallback(
+    async (ids) => {
+      const list = Array.isArray(ids) ? ids : [];
+      if (list.length === 0) return;
+      try {
+        const result = await api.installClis(list);
+        if (result?.job) setCliInstallJob(result.job);
+      } catch (error) {
+        notify(error.message);
+        // 可能已在安装中（409）：拉取一次最新状态。
+        try {
+          const status = await api.getCliInstallStatus();
+          if (status?.job) setCliInstallJob(status.job);
+        } catch {}
+      }
+    },
+    [notify]
+  );
+
+  // 关闭安装引导后记录「已看过」，避免每次启动重复弹出 companion 提示。
+  const closeCliSetup = useCallback(() => {
+    setCliSetupOpen(false);
+    try {
+      localStorage.setItem('devatlas.cliCompanion.dismissed', '1');
+    } catch {}
+  }, []);
+
+  // 挂载时同步一次安装任务（安装过程中刷新 / 重连仍能看到进度）。
+  useEffect(() => {
+    let cancelled = false;
+    api
+      .getCliInstallStatus()
+      .then((result) => {
+        if (!cancelled && result?.job) setCliInstallJob(result.job);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // 安装任务 running -> 结束后自动重新检测，并提示完成。
+  useEffect(() => {
+    const running = Boolean(cliInstallJob?.running);
+    if (cliInstallWasRunningRef.current && !running) {
+      recheckClis().finally(() => notify(tGlobal('cliSetup.installDoneToast'), 'ok'));
+    }
+    cliInstallWasRunningRef.current = running;
+  }, [cliInstallJob?.running, recheckClis, notify]);
 
   const applyWorkspaceSwitch = useCallback(
     ({ workspace, state: nextState } = {}) => {
@@ -518,6 +681,7 @@ export default function App() {
       if (action === 'open-workspace') setWsModal({ open: true, tab: 'open' });
       else if (action === 'manage-workspaces') setWsModal({ open: true, tab: 'list' });
       else if (action === 'migrate-workspace') setWsModal({ open: true, tab: 'migrate' });
+      else if (action === 'install-clis') setCliSetupOpen(true);
     });
     return () => {
       if (typeof unsub === 'function') unsub();
@@ -568,7 +732,32 @@ export default function App() {
             return next;
           });
         }
-        if (message.type === 'status') setState((previous) => applyStatus(previous, message));
+        if (message.type === 'status') {
+          setState((previous) => {
+            if (!previous) return previous;
+            // 主 Chat 是虚拟会话，不在 nodes[] 内，需要单独同步状态。
+            if (previous.masterChat && previous.masterChat.id === message.convId) {
+              return {
+                ...previous,
+                masterChat: {
+                  ...previous.masterChat,
+                  status: message.status,
+                  lastExitCode: message.exitCode ?? previous.masterChat.lastExitCode,
+                  startedAt: message.startedAt ?? previous.masterChat.startedAt,
+                  lastActiveAt: message.lastActiveAt ?? previous.masterChat.lastActiveAt,
+                  startedBefore:
+                    message.startedAt || isLive(message.status)
+                      ? true
+                      : previous.masterChat.startedBefore,
+                },
+              };
+            }
+            return applyStatus(previous, message);
+          });
+        }
+        if (message.type === 'master-approvals' && Array.isArray(message.approvals)) {
+          setMasterApprovals(message.approvals);
+        }
         if (message.type === 'notice') notify(message.message, message.level === 'info' ? 'info' : 'error');
         if (message.type === 'conv-handoff' && message.convId) {
           setHandoffLocks((previous) => {
@@ -602,6 +791,9 @@ export default function App() {
         }
         if (message.type === 'cli-notifications') {
           setNotifications(Array.isArray(message.list) ? message.list : []);
+        }
+        if (message.type === 'cli-install' && message.job) {
+          setCliInstallJob(message.job);
         }
         if (message.type === 'cli-notification' && message.notification?.id) {
           const incoming = message.notification;
@@ -675,7 +867,7 @@ export default function App() {
     const onKey = (event) => {
       if (event.key === 'Escape') {
         // 安装引导层级最高（z-index 390），先关它，再处理工作区 / Skill / 通知 / 设置 / 终端。
-        if (cliSetupOpen) setCliSetupOpen(false);
+        if (cliSetupOpen) closeCliSetup();
         else if (wsConfirmStop) setWsConfirmStop(null);
         else if (wsModal.open) setWsModal((prev) => ({ ...prev, open: false }));
         else if (wsPopoverOpen) setWsPopoverOpen(false);
@@ -703,6 +895,7 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey);
   }, [
     cliSetupOpen,
+    closeCliSetup,
     dockOpen,
     previewNotif,
     roadmapFullscreen,
@@ -778,7 +971,7 @@ export default function App() {
   const reset = useCallback(async () => {
     if (!activeConvId) return;
     const cli = cliMeta(active?.conv?.cliType, getLang());
-    if (!window.confirm(tGlobal('dock.newSessionConfirm', { cli: cli.label }))) return;
+    if (!(await confirmDialog(tGlobal('dock.newSessionConfirm', { cli: cli.label })))) return;
     setBusy(true);
     try {
       await api.resetConversation(activeConvId);
@@ -795,6 +988,172 @@ export default function App() {
       setBusy(false);
     }
   }, [active?.conv?.cliType, activeConvId, notify]);
+
+  // ---------------- Global Master Chat ----------------
+  const masterId = state?.masterChat?.id || 'master-chat';
+
+  const startMaster = useCallback(async () => {
+    if (masterBusy) return;
+    setInspectorOpen(true);
+    changeRightTab('master');
+    setMasterBusy(true);
+    try {
+      await api.startConversation(masterId, 112, 32);
+      setMasterEpoch((value) => value + 1);
+    } catch (error) {
+      notify(error.message);
+      if (/未找到.*CLI|not found.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
+    } finally {
+      setMasterBusy(false);
+    }
+  }, [changeRightTab, masterBusy, masterId, notify]);
+
+  const restartMaster = useCallback(async () => {
+    if (masterBusy) return;
+    setMasterBusy(true);
+    try {
+      await api.restartConversation(masterId, 112, 32);
+      setMasterEpoch((value) => value + 1);
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setMasterBusy(false);
+    }
+  }, [masterBusy, masterId, notify]);
+
+  const stopMaster = useCallback(async () => {
+    if (masterBusy) return;
+    setMasterBusy(true);
+    try {
+      await api.stopConversation(masterId);
+      notify(
+        isEnglishNow()
+          ? 'Master Chat stopping — global actions are paused until it exits'
+          : '主 Chat 正在停止，全局操作在进程退出前暂停',
+        'info'
+      );
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setMasterBusy(false);
+    }
+  }, [masterBusy, masterId, notify]);
+
+  const resetMaster = useCallback(async () => {
+    if (masterBusy) return;
+    if (!(await confirmDialog(tGlobal('master.resetConfirm')))) return;
+    setMasterBusy(true);
+    try {
+      await api.resetConversation(masterId);
+      setMasterEpoch((value) => value + 1);
+      notify(tGlobal('master.resetDone'), 'ok');
+    } catch (error) {
+      notify(error.message);
+    } finally {
+      setMasterBusy(false);
+    }
+  }, [masterBusy, masterId, notify]);
+
+  const updateMaster = useCallback(
+    async (patch) => {
+      setMasterBusy(true);
+      try {
+        const result = await api.updateMaster(patch);
+        if (result?.masterChat) {
+          setState((previous) =>
+            previous ? { ...previous, masterChat: result.masterChat } : previous
+          );
+        }
+        if (patch?.requireApproval !== undefined) {
+          notify(
+            patch.requireApproval
+              ? tGlobal('master.approvalOnToast')
+              : tGlobal('master.approvalOffToast'),
+            'ok'
+          );
+        } else if (patch?.cliType) {
+          notify(tGlobal('master.cliUpdatedToast'), 'ok');
+        }
+        return result;
+      } catch (error) {
+        notify(error.message);
+        throw error;
+      } finally {
+        setMasterBusy(false);
+      }
+    },
+    [notify]
+  );
+
+  const approveMaster = useCallback(
+    async (id) => {
+      try {
+        const result = await api.approveMasterAction(id);
+        if (result?.approval) {
+          setMasterApprovals((previous) =>
+            previous.map((item) =>
+              item && item.id === id ? { ...item, ...result.approval } : item
+            )
+          );
+        }
+        if (result?.ok) notify(tGlobal('master.approvedToast'), 'ok');
+        else notify(result?.error || tGlobal('common.operationFailed'), 'error');
+        return result;
+      } catch (error) {
+        notify(error.message);
+        throw error;
+      }
+    },
+    [notify]
+  );
+
+  const rejectMaster = useCallback(
+    async (id, reason = '') => {
+      try {
+        const result = await api.rejectMasterAction(id, reason);
+        if (result?.approval) {
+          setMasterApprovals((previous) =>
+            previous.map((item) =>
+              item && item.id === id ? { ...item, ...result.approval } : item
+            )
+          );
+        }
+        notify(tGlobal('master.rejectedToast'), 'ok');
+        return result;
+      } catch (error) {
+        notify(error.message);
+        throw error;
+      }
+    },
+    [notify]
+  );
+
+  const clearMasterApprovals = useCallback(async () => {
+    try {
+      const result = await api.clearMasterApprovals();
+      if (Array.isArray(result?.approvals)) setMasterApprovals(result.approvals);
+      notify(tGlobal('master.clearedToast'), 'ok');
+    } catch (error) {
+      notify(error.message);
+    }
+  }, [notify]);
+
+  // 侧边栏关闭时收到新的待批准动作：用 toast 提醒，避免主 Chat 阻塞无人知晓。
+  const pendingMasterCount = useMemo(
+    () =>
+      (Array.isArray(masterApprovals) ? masterApprovals : []).filter(
+        (item) => item && item.status === 'pending'
+      ).length,
+    [masterApprovals]
+  );
+  const pendingMasterCountRef = useRef(0);
+  useEffect(() => {
+    const previous = pendingMasterCountRef.current;
+    pendingMasterCountRef.current = pendingMasterCount;
+    if (pendingMasterCount > previous && !inspectorOpen) {
+      notify(tGlobal('master.newPendingToast', { count: pendingMasterCount }), 'info');
+    }
+  }, [inspectorOpen, notify, pendingMasterCount]);
 
   // 复杂画布会同时操作多个对话，需要按任意 convId 启停/重启（不局限于 activeConvId）。
   const startConv = useCallback(
@@ -1723,7 +2082,7 @@ export default function App() {
 
   if (!state) {
     return (
-      <div className="boot-screen">
+      <div className={`boot-screen ${desktopClasses}`.trim()}>
         <div className="boot-logo">DA</div>
         {loadError ? (
           <>
@@ -1751,8 +2110,37 @@ export default function App() {
   const roadmapDefaultHeight = defaultRoadmapHeight();
 
   return (
-    <div className="app" style={{ '--roadmap-offset': roadmapOffset }}>
+    <div className={`app ${desktopClasses}`.trim()} style={{ '--roadmap-offset': roadmapOffset }}>
       <header className="topbar">
+        {isDesktop && desktopPlatform !== 'darwin' && typeof desktopApi?.popupMenu === 'function' && (
+          <button
+            type="button"
+            className="desktop-menu-btn"
+            data-testid="desktop-menu-btn"
+            title={
+              isEn
+                ? 'App Menu (Workspace / Edit / View / Window)'
+                : '应用菜单（Workspace / Edit / View / Window）'
+            }
+            aria-label={isEn ? 'App Menu' : '应用菜单'}
+            onClick={(e) => {
+              const rect = e.currentTarget.getBoundingClientRect();
+              desktopApi.popupMenu({
+                x: Math.round(rect.left),
+                y: Math.round(rect.bottom + 4),
+              });
+            }}
+          >
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+              <path
+                d="M2 3.5H12M2 7H12M2 10.5H12"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+              />
+            </svg>
+          </button>
+        )}
         <div className="brand">
           <div className="brand-mark">
             <i />
@@ -1920,10 +2308,15 @@ export default function App() {
           {connected ? t('topbar.connected') : t('topbar.disconnected')}
         </div>
 
-        <div className={`claude-chip ${claude?.found ? 'ok' : 'bad'}`} title={claude?.cli || claude?.hint}>
+        <button
+          type="button"
+          className={`claude-chip ${claude?.found ? 'ok' : 'bad'}`}
+          title={t('cliSetup.openTip')}
+          onClick={() => setCliSetupOpen(true)}
+        >
           <span>Claude Code</span>
           <strong>{claude?.found ? claude.version?.replace('Claude Code ', '') || 'ready' : 'not found'}</strong>
-        </div>
+        </button>
 
         <div className="top-actions">
           <button
@@ -1953,6 +2346,23 @@ export default function App() {
           <button className={`btn tiny terminal-toggle ${dockOpen ? 'active' : ''}`} onClick={toggleDock}>
             {t('topbar.terminal')}
             {runningCount > 0 && <span className="run-badge">{runningCount}</span>}
+          </button>
+          <button
+            type="button"
+            className={`btn tiny master-top-btn ${
+              inspectorOpen && rightTab === 'master' ? 'active' : ''
+            }`}
+            data-testid="topbar-master-chat"
+            title={t('topbar.masterChatTip')}
+            onClick={() => {
+              setInspectorOpen(true);
+              changeRightTab('master');
+            }}
+          >
+            ⚡ {t('topbar.masterChat')}
+            {pendingMasterCount > 0 && (
+              <span className="master-top-badge">{pendingMasterCount}</span>
+            )}
           </button>
           <button
             className={`icon-btn ${inspectorOpen ? 'active' : ''}`}
@@ -2075,6 +2485,23 @@ export default function App() {
             onToggleProjectSkill={toggleProjectSkill}
             onUpdateNodeSkills={updateNodeSkills}
             onOpenSkillPicker={openSkillPicker}
+            activeTab={rightTab}
+            onChangeTab={changeRightTab}
+            width={inspectorWidth}
+            onResizeWidth={resizeInspector}
+            masterChat={state.masterChat}
+            masterApprovals={masterApprovals}
+            masterBusy={masterBusy}
+            masterEpoch={masterEpoch}
+            onStartMaster={startMaster}
+            onRestartMaster={restartMaster}
+            onStopMaster={stopMaster}
+            onResetMaster={resetMaster}
+            onUpdateMaster={updateMaster}
+            onApproveMaster={approveMaster}
+            onRejectMaster={rejectMaster}
+            onClearMasterApprovals={clearMasterApprovals}
+            onNotify={notify}
           />
         )}
         </main>
@@ -2213,10 +2640,12 @@ export default function App() {
         open={cliSetupOpen}
         clis={clis}
         rechecking={cliRechecking}
+        installJob={cliInstallJob}
+        onInstallClis={installClis}
         onRecheck={recheckClis}
         onUseBash={() => {
           selectCli('shell');
-          setCliSetupOpen(false);
+          closeCliSetup();
           notify(
             isEnglishNow()
               ? 'Switched to the Bash terminal — open it to use or install a CLI'
@@ -2224,7 +2653,7 @@ export default function App() {
             'ok'
           );
         }}
-        onClose={() => setCliSetupOpen(false)}
+        onClose={closeCliSetup}
       />
 
       {aiOpen && (
@@ -2324,6 +2753,8 @@ export default function App() {
         onClose={() => setPreviewNotif(null)}
         onOpen={openConvFromNotification}
       />
+
+      <ConfirmDialog />
 
       {toast && (
         <div className={`toast ${toast.tone}`} onMouseDown={() => setToast(null)}>

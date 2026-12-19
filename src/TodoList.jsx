@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useI18n } from './i18n.js';
+import { confirmDialog } from './confirm.js';
 
 function percentOf(items) {
   if (!items.length) return 0;
@@ -154,12 +155,12 @@ export default function TodoList({
     onMoveTodo(moving, groupId, beforeId || null);
   }
 
-  function removeGroup(group) {
+  async function removeGroup(group) {
     const count = group.items.length;
     const message = count
       ? t('todo.deleteGroupConfirm', { title: group.displayTitle, count })
       : t('todo.deleteGroupConfirmEmpty', { title: group.displayTitle });
-    if (window.confirm(message)) onDeleteGroup(group.id);
+    if (await confirmDialog(message)) onDeleteGroup(group.id);
   }
 
   return (

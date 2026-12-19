@@ -116,6 +116,9 @@ export const api = {
   getState: () => request('/api/state'),
   getClaude: (recheck = false) => request(`/api/claude${recheck ? '?recheck=1' : ''}`),
   getClis: (recheck = false) => request(`/api/clis${recheck ? '?recheck=1' : ''}`),
+  // 一键安装 CC / AGY / Codex：启动安装任务并读取实时进度。
+  installClis: (clis) => request('/api/clis/install', { method: 'POST', body: { clis } }),
+  getCliInstallStatus: () => request('/api/clis/install-status'),
   getSkills: (q = '', refresh = false) => {
     const params = new URLSearchParams();
     if (q && String(q).trim()) params.set('q', String(q).trim());
@@ -258,4 +261,17 @@ export const api = {
   listFs: (dirPath = '') =>
     request(`/api/fs/list${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
   mkdirFs: (parent, name) => request('/api/fs/mkdir', { method: 'POST', body: { parent, name } }),
+  // 全局主 Chat：右侧栏常驻总控会话 + 人类审批门禁。
+  getMaster: () => request('/api/master'),
+  updateMaster: (payload) => request('/api/master', { method: 'PATCH', body: payload }),
+  getMasterApprovals: () => request('/api/master/approvals'),
+  approveMasterAction: (id) =>
+    request(`/api/master/approvals/${encodeURIComponent(id)}/approve`, { method: 'POST' }),
+  rejectMasterAction: (id, reason = '') =>
+    request(`/api/master/approvals/${encodeURIComponent(id)}/reject`, {
+      method: 'POST',
+      body: { reason },
+    }),
+  clearMasterApprovals: () =>
+    request('/api/master/approvals/clear', { method: 'POST' }),
 };

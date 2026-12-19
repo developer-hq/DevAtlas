@@ -4,6 +4,8 @@ import { activityOf, formatActivity, isLive, statusMeta, timeAgo } from './statu
 import { useI18n } from './i18n.js';
 import { FirstMessageBubble, useFirstMessageTip } from './FirstMessageTip.jsx';
 import { ProjectSkillLibraryCard, resolveMountedSkills } from './SkillLibraryPanel.jsx';
+import MasterChatPanel from './MasterChatPanel.jsx';
+import { confirmDialog } from './confirm.js';
 
 const SWATCHES = ['#e8b45f', '#6fcf97', '#e07a8b', '#6aa9f0', '#b79bf0', '#8b9bb4', '#62c6c9'];
 const TASK_FIELDS = ['why', 'discussed', 'steps', 'progress', 'blocker', 'next'];
@@ -74,6 +76,24 @@ export default function Inspector({
   onToggleProjectSkill,
   onUpdateNodeSkills,
   onOpenSkillPicker,
+  // Right sidebar tabs + resizing + Global Master Chat
+  activeTab = 'inspector',
+  onChangeTab,
+  width,
+  onResizeWidth,
+  masterChat,
+  masterApprovals,
+  masterBusy,
+  masterEpoch,
+  onStartMaster,
+  onRestartMaster,
+  onStopMaster,
+  onResetMaster,
+  onUpdateMaster,
+  onApproveMaster,
+  onRejectMaster,
+  onClearMasterApprovals,
+  onNotify,
 }) {
   const { t, isEn, lang } = useI18n();
   const [draft, setDraft] = useState(null);
@@ -120,10 +140,120 @@ export default function Inspector({
     0
   );
 
+  const sidebarWidth = Number(width) > 0 ? Math.max(340, Math.min(760, Math.round(width))) : 420;
+  const masterInfo = masterChat || state.masterChat || null;
+  const masterLive = isLive(masterInfo?.status);
+  const masterMeta = statusMeta(masterInfo?.status || 'idle', lang);
+  const pendingMasterCount = (Array.isArray(masterApprovals) ? masterApprovals : []).filter(
+    (item) => item && item.status === 'pending'
+  ).length;
+
+  // Drag the left edge to resize the sidebar (340px – 760px, persisted by App).
+  const startResize = (event) => {
+    if (!onResizeWidth) return;
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = sidebarWidth;
+    document.body.classList.add('is-resizing-inspector');
+    const onMove = (moveEvent) => {
+      const next = Math.max(
+        340,
+        Math.min(760, Math.round(startWidth + (startX - moveEvent.clientX)))
+      );
+      onResizeWidth(next);
+    };
+    const onUp = () => {
+      document.body.classList.remove('is-resizing-inspector');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  };
+
+  // Shared shell: both the project overview and task-group views keep the
+  // Master Chat panel mounted (CSS-hidden on the Inspector tab) so switching
+  // tabs never disconnects the live xterm.js terminal.
+  const renderShell = (inspectorContent, withBubble) => (
+    <aside
+      className="inspector"
+      data-active-tab={activeTab}
+      style={{ '--inspector-width': `${sidebarWidth}px` }}
+    >
+      <div
+        className="inspector-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={isEn ? 'Resize right sidebar' : '拖拽调整右侧栏宽度'}
+        onPointerDown={startResize}
+      />
+      <div className="inspector-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'master'}
+          className={`inspector-tab ${activeTab === 'master' ? 'is-active' : ''}`}
+          onClick={() => onChangeTab?.('master')}
+          data-testid="inspector-tab-master"
+        >
+          <span className="inspector-tab-icon">⚡</span>
+          {t('inspector.tabMaster')}
+          {masterLive && (
+            <span className={`status-dot tone-${masterMeta.tone} inspector-tab-dot`} />
+          )}
+          {pendingMasterCount > 0 && (
+            <span className="inspector-tab-badge">{pendingMasterCount}</span>
+          )}
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'inspector'}
+          className={`inspector-tab ${activeTab === 'inspector' ? 'is-active' : ''}`}
+          onClick={() => onChangeTab?.('inspector')}
+          data-testid="inspector-tab-inspector"
+        >
+          <span className="inspector-tab-icon">◧</span>
+          {t('inspector.tabInspector')}
+        </button>
+      </div>
+      <div
+        className={`inspector-pane inspector-pane--master ${activeTab === 'master' ? 'is-active' : ''}`}
+      >
+        <MasterChatPanel
+          state={state}
+          masterChat={masterInfo}
+          approvals={masterApprovals}
+          clis={clis}
+          busy={masterBusy}
+          epoch={masterEpoch}
+          onStart={onStartMaster}
+          onRestart={onRestartMaster}
+          onStop={onStopMaster}
+          onReset={onResetMaster}
+          onChangeCli={(cliType) => onUpdateMaster?.({ cliType })}
+          onToggleApproval={(next) => onUpdateMaster?.({ requireApproval: next })}
+          onApproveAction={onApproveMaster}
+          onRejectAction={onRejectMaster}
+          onClearApprovals={onClearMasterApprovals}
+          onNotify={onNotify}
+        />
+      </div>
+      <div
+        className={`inspector-pane inspector-pane--inspector ${activeTab === 'inspector' ? 'is-active' : ''}`}
+      >
+        {inspectorContent}
+      </div>
+      {withBubble && <FirstMessageBubble tip={tip} onKeepOpen={keepOpen} onScheduleHide={scheduleHide} />}
+    </aside>
+  );
+
   if (!node || !draft || !task) {
     const tips = isEn ? PROJECT_TIPS_EN : PROJECT_TIPS_ZH;
-    return (
-      <aside className="inspector">
+    return renderShell(
+      <>
         <div className="inspector-head">
           <span className="kicker">{t('inspector.project')}</span>
           <h2>{state.project?.name || 'DevAtlas'}</h2>
@@ -184,7 +314,8 @@ export default function Inspector({
             </ol>
           </div>
         </div>
-      </aside>
+      </>,
+      false
     );
   }
 
@@ -227,8 +358,8 @@ export default function Inspector({
       )
   );
 
-  return (
-    <aside className="inspector">
+  return renderShell(
+    <>
       <div className="inspector-head">
         <span className="kicker" style={{ color: node.color }}>
           {t('inspector.taskGroup')}
@@ -557,10 +688,8 @@ export default function Inspector({
                   <button
                     className="icon-btn small"
                     title={t('inspector.deleteChat')}
-                    onClick={() => {
-                      if (
-                        window.confirm(t('inspector.deleteChatConfirm', { title: conv.title }))
-                      ) {
+                    onClick={async () => {
+                      if (await confirmDialog(t('inspector.deleteChatConfirm', { title: conv.title }))) {
                         onDeleteConversation(conv);
                       }
                     }}
@@ -588,8 +717,8 @@ export default function Inspector({
           </button>
           <button
             className="btn danger full"
-            onClick={() => {
-              if (window.confirm(t('inspector.deleteGroupConfirm', { title: node.title }))) {
+            onClick={async () => {
+              if (await confirmDialog(t('inspector.deleteGroupConfirm', { title: node.title }))) {
                 onDeleteNode(node.id);
               }
             }}
@@ -598,7 +727,7 @@ export default function Inspector({
           </button>
         </section>
       </div>
-      <FirstMessageBubble tip={tip} onKeepOpen={keepOpen} onScheduleHide={scheduleHide} />
-    </aside>
+    </>,
+    true
   );
 }
