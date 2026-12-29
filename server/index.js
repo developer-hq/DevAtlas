@@ -69,6 +69,33 @@ function revealFolderInOs(dir) {
   spawn(cmd, [dir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
+function revealPathInOs(targetPath, { isDir = false } = {}) {
+  const value = String(targetPath || '').trim();
+  if (!value) throw new Error('目标路径为空');
+  if (process.platform === 'win32') {
+    if (isDir) {
+      spawn('explorer.exe', [value], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    } else {
+      spawn('explorer.exe', [`/select,${value}`], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      }).unref();
+    }
+    return;
+  }
+  if (process.platform === 'darwin') {
+    spawn('open', isDir ? [value] : ['-R', value], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+    }).unref();
+    return;
+  }
+  const dir = isDir ? value : path.dirname(value);
+  spawn('xdg-open', [dir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
 function openWithOsDefault(target, { isUrl = false } = {}) {
   const value = String(target || '').trim();
   if (!value) throw new Error('目标路径为空');
@@ -291,6 +318,8 @@ async function startServer(options = {}) {
     typeof options.onFocusRequest === 'function' ? options.onFocusRequest : null;
   const onOpenPath =
     typeof options.onOpenPath === 'function' ? options.onOpenPath : null;
+  const onRevealPath =
+    typeof options.onRevealPath === 'function' ? options.onRevealPath : null;
   const onOpenExternal =
     typeof options.onOpenExternal === 'function' ? options.onOpenExternal : null;
 
@@ -2105,6 +2134,51 @@ async function startServer(options = {}) {
           await onOpenPath(resolved.target);
         } else {
           openWithOsDefault(resolved.target, { isUrl: false });
+        }
+      } catch (error) {
+        return res.status(500).json({
+          ok: false,
+          error: error?.message || String(error),
+        });
+      }
+      res.json({
+        ok: true,
+        kind: resolved.kind,
+        target: resolved.target,
+        name: resolved.name || resolved.target,
+      });
+    })
+  );
+
+  // 终端右键「在资源管理器中显示」：高亮选中目标文件或打开目标目录
+  app.post(
+    '/api/reveal-link',
+    asyncRoute(async (req, res) => {
+      const rawTarget = asString(req.body?.target, 4000).trim();
+      if (!rawTarget) return res.status(400).json({ ok: false, error: '缺少路径' });
+      const convId = asString(req.body?.convId, 80).trim();
+      const found = convId ? store.findConversation(convId) : null;
+      const projectRoot = store.get().project?.root || '';
+      const convCwd = found ? pty.resolveCwd(found.node) : projectRoot;
+      const resolved = resolveTerminalTarget(rawTarget, { convCwd, projectRoot });
+      const en = store.getLanguage(store.get()) === 'en';
+      if (!resolved) {
+        return res.status(404).json({
+          ok: false,
+          error: en ? `File or folder not found: ${rawTarget}` : `未找到对应文件或目录：${rawTarget}`,
+        });
+      }
+      if (resolved.kind === 'url') {
+        return res.status(400).json({
+          ok: false,
+          error: en ? 'Web URLs cannot be revealed in file manager' : '网页链接无法在资源管理器中显示',
+        });
+      }
+      try {
+        if (onRevealPath) {
+          await onRevealPath(resolved.target);
+        } else {
+          revealPathInOs(resolved.target, { isDir: resolved.kind === 'dir' });
         }
       } catch (error) {
         return res.status(500).json({

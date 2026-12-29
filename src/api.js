@@ -242,6 +242,8 @@ export const api = {
   openFolder: (convId) => request('/api/open-folder', { method: 'POST', body: { convId } }),
   openLink: (target, convId) =>
     request('/api/open-link', { method: 'POST', body: { target, convId } }),
+  revealLink: (target, convId) =>
+    request('/api/reveal-link', { method: 'POST', body: { target, convId } }),
   // 执行历史时间轴（底部 Roadmap 甘特图）：全量拉取与手动补记一次操作。
   getTimeline: () => request('/api/timeline'),
   addTimelineRun: (payload) => request('/api/timeline/runs', { method: 'POST', body: payload }),

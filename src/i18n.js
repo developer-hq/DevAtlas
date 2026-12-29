@@ -1201,7 +1201,17 @@ const zh = {
   'terminal.linkHintWin': 'Ctrl + 单击打开',
   'terminal.linkHintMac': '⌘ + 单击打开',
   'terminal.linkOpened': '已用系统默认方式打开：{target}',
+  'terminal.linkRevealed': '已在资源管理器中显示：{target}',
   'terminal.linkOpenFailed': '无法打开：{target}',
+  'terminal.ctx.openDefault': '用系统默认方式打开',
+  'terminal.ctx.openUrl': '在默认浏览器中打开',
+  'terminal.ctx.revealWin': '在资源管理器中显示',
+  'terminal.ctx.revealMac': '在 Finder 中显示',
+  'terminal.ctx.copyPath': '复制路径 / 链接',
+  'terminal.ctx.copySelection': '复制选中内容',
+  'terminal.ctx.paste': '粘贴',
+  'terminal.ctx.openWorkdir': '打开当前工作目录',
+  'terminal.ctx.copied': '已复制到剪贴板',
 };
 
 const en = {
@@ -2301,7 +2311,17 @@ const en = {
   'terminal.linkHintWin': 'Ctrl + Click to open',
   'terminal.linkHintMac': '⌘ + Click to open',
   'terminal.linkOpened': 'Opened with system default app: {target}',
+  'terminal.linkRevealed': 'Revealed in file manager: {target}',
   'terminal.linkOpenFailed': 'Could not open: {target}',
+  'terminal.ctx.openDefault': 'Open with default app',
+  'terminal.ctx.openUrl': 'Open in default browser',
+  'terminal.ctx.revealWin': 'Reveal in File Explorer',
+  'terminal.ctx.revealMac': 'Reveal in Finder',
+  'terminal.ctx.copyPath': 'Copy path / link',
+  'terminal.ctx.copySelection': 'Copy selection',
+  'terminal.ctx.paste': 'Paste',
+  'terminal.ctx.openWorkdir': 'Open working folder',
+  'terminal.ctx.copied': 'Copied to clipboard',
 };
 
 export const DICT = { zh, en };

@@ -265,7 +265,11 @@ const TerminalView = React.forwardRef(function TerminalView(
   const [dragOver, setDragOver] = useState(false);
   const [linkTooltip, setLinkTooltip] = useState(null);
   const [linkModHeld, setLinkModHeld] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState(null);
   const stageRef = useRef(null);
+  const hoveredLinkRef = useRef('');
+  const openLinkRef = useRef(null);
+  const revealLinkRef = useRef(null);
 
   const allowImages = cliType !== 'shell';
   const canInsertImages = allowImages && live && !disabled;
@@ -499,6 +503,7 @@ const TerminalView = React.forwardRef(function TerminalView(
     if (!host) return undefined;
 
     const showLinkTooltip = (event, target) => {
+      hoveredLinkRef.current = String(target || '').trim();
       const stage = stageRef.current;
       if (!stage || !target) return;
       const rect = stage.getBoundingClientRect();
@@ -509,7 +514,10 @@ const TerminalView = React.forwardRef(function TerminalView(
       setLinkTooltip({ x, y, target: formatLinkPreview(target) });
     };
 
-    const hideLinkTooltip = () => setLinkTooltip(null);
+    const hideLinkTooltip = () => {
+      hoveredLinkRef.current = '';
+      setLinkTooltip(null);
+    };
 
     const openTerminalLink = (target) => {
       const value = String(target || '').trim();
@@ -527,6 +535,26 @@ const TerminalView = React.forwardRef(function TerminalView(
           );
         });
     };
+
+    const revealTerminalLink = (target) => {
+      const value = String(target || '').trim();
+      if (!value) return;
+      api
+        .revealLink(value, convIdRef.current)
+        .then((res) => {
+          const label = res?.name || formatLinkPreview(value, 48);
+          onNotifyRef.current?.(tRef.current('terminal.linkRevealed', { target: label }), 'ok');
+        })
+        .catch((error) => {
+          onNotifyRef.current?.(
+            error?.message || tRef.current('terminal.linkOpenFailed', { target: formatLinkPreview(value, 48) }),
+            'error',
+          );
+        });
+    };
+
+    openLinkRef.current = openTerminalLink;
+    revealLinkRef.current = revealTerminalLink;
 
     const term = new Terminal({
       fontFamily: TERMINAL_FONT,
@@ -881,6 +909,10 @@ const TerminalView = React.forwardRef(function TerminalView(
       window.clearTimeout(focusTimer);
       setLinkTooltip(null);
       setLinkModHeld(false);
+      setCtxMenu(null);
+      hoveredLinkRef.current = '';
+      openLinkRef.current = null;
+      revealLinkRef.current = null;
       if (socket && socket.readyState <= WebSocket.OPEN) {
         try {
           socket.close();
@@ -1029,6 +1061,52 @@ const TerminalView = React.forwardRef(function TerminalView(
     handleImageFiles(imageFiles);
   };
 
+  // 右键菜单关闭监听（点击空白处或按 Escape 自动收起）
+  useEffect(() => {
+    if (!ctxMenu) return undefined;
+    const close = () => setCtxMenu(null);
+    const onKey = (event) => {
+      if (event.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [ctxMenu]);
+
+  const onHostContextMenu = (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const stage = stageRef.current;
+    if (!stage) return;
+    const rect = stage.getBoundingClientRect();
+    const hovered = hoveredLinkRef.current || '';
+    const selection = (termRef.current?.getSelection?.() || '').trim();
+    // 优先使用悬停命中的链接/路径；若未悬停链接但选中了单行短路径，也可直接作为目标。
+    let target = hovered;
+    if (!target && selection && !/[\r\n]/.test(selection) && selection.length <= 400) {
+      TERMINAL_LINK_RE.lastIndex = 0;
+      const m = TERMINAL_LINK_RE.exec(selection);
+      if (m && !isLikelyFalsePositiveLink(trimLinkPunctuation(m[0]))) {
+        target = trimLinkPunctuation(m[0]);
+      }
+    }
+    const menuW = 228;
+    const menuH = target ? 176 : 108;
+    const x = Math.max(6, Math.min(rect.width - menuW - 6, event.clientX - rect.left));
+    const y = Math.max(6, Math.min(rect.height - menuH - 6, event.clientY - rect.top));
+    setLinkTooltip(null);
+    setCtxMenu({
+      x,
+      y,
+      target,
+      isUrl: /^https?:\/\//i.test(target),
+      selection,
+    });
+  };
+
   return (
     <div
       ref={stageRef}
@@ -1042,10 +1120,12 @@ const TerminalView = React.forwardRef(function TerminalView(
         ref={hostRef}
         className="terminal-host"
         onMouseDown={(event) => {
+          setCtxMenu(null);
           if (!isOpenLinkModifier(event)) termRef.current?.focus();
         }}
+        onContextMenu={onHostContextMenu}
       />
-      {linkTooltip && (
+      {linkTooltip && !ctxMenu && (
         <div
           className="terminal-link-tooltip"
           style={{ left: linkTooltip.x, top: linkTooltip.y }}
@@ -1053,6 +1133,109 @@ const TerminalView = React.forwardRef(function TerminalView(
         >
           <strong>{IS_MAC ? t('terminal.linkHintMac') : t('terminal.linkHintWin')}</strong>
           <span>{linkTooltip.target}</span>
+        </div>
+      )}
+      {ctxMenu && (
+        <div
+          className="terminal-ctx-menu"
+          style={{ left: ctxMenu.x, top: ctxMenu.y }}
+          onMouseDown={(event) => event.stopPropagation()}
+        >
+          {ctxMenu.target && (
+            <>
+              <div className="terminal-ctx-head" title={ctxMenu.target}>
+                {formatLinkPreview(ctxMenu.target, 34)}
+              </div>
+              <button
+                type="button"
+                className="terminal-ctx-item is-accent"
+                onClick={() => {
+                  const target = ctxMenu.target;
+                  setCtxMenu(null);
+                  openLinkRef.current?.(target);
+                }}
+              >
+                <span>↗ {ctxMenu.isUrl ? t('terminal.ctx.openUrl') : t('terminal.ctx.openDefault')}</span>
+              </button>
+              {!ctxMenu.isUrl && (
+                <button
+                  type="button"
+                  className="terminal-ctx-item"
+                  onClick={() => {
+                    const target = ctxMenu.target;
+                    setCtxMenu(null);
+                    revealLinkRef.current?.(target);
+                  }}
+                >
+                  <span>📂 {IS_MAC ? t('terminal.ctx.revealMac') : t('terminal.ctx.revealWin')}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                className="terminal-ctx-item"
+                onClick={() => {
+                  const target = ctxMenu.target;
+                  setCtxMenu(null);
+                  copyText(target).then((ok) => {
+                    if (ok) onNotifyRef.current?.(t('terminal.ctx.copied'), 'ok');
+                  });
+                }}
+              >
+                <span>⎘ {t('terminal.ctx.copyPath')}</span>
+              </button>
+              <div className="terminal-ctx-sep" />
+            </>
+          )}
+          {ctxMenu.selection && (
+            <button
+              type="button"
+              className="terminal-ctx-item"
+              onClick={() => {
+                const text = ctxMenu.selection;
+                setCtxMenu(null);
+                copyText(text).then((ok) => {
+                  if (ok) termRef.current?.clearSelection();
+                });
+              }}
+            >
+              <span>⎘ {t('terminal.ctx.copySelection')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            className="terminal-ctx-item"
+            onClick={() => {
+              setCtxMenu(null);
+              readClipboard().then((text) => {
+                if (text) {
+                  termRef.current?.focus();
+                  termRef.current?.paste(text);
+                }
+              });
+            }}
+          >
+            <span>📋 {t('terminal.ctx.paste')}</span>
+          </button>
+          <button
+            type="button"
+            className="terminal-ctx-item"
+            onClick={() => {
+              setCtxMenu(null);
+              api
+                .openFolder(convIdRef.current)
+                .then((res) => {
+                  onNotifyRef.current?.(
+                    t('terminal.linkRevealed', { target: res?.dir || '' }),
+                    'ok',
+                  );
+                })
+                .catch((error) => {
+                  onNotifyRef.current?.(error?.message || '', 'error');
+                });
+            }}
+          >
+            <span>📁 {t('terminal.ctx.openWorkdir')}</span>
+          </button>
         </div>
       )}
       {scrollbar.visible && (

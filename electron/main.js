@@ -562,6 +562,9 @@ app.whenReady().then(async () => {
         const err = await shell.openPath(String(filePath));
         if (err) throw new Error(err);
       },
+      onRevealPath: (filePath) => {
+        shell.showItemInFolder(String(filePath));
+      },
       onOpenExternal: async (url) => {
         await shell.openExternal(String(url));
       },
