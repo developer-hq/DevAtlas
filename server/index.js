@@ -216,24 +216,33 @@ async function startServer(options = {}) {
   let dispatcher = null;
   let master = null;
   const cliInstaller = createCliInstaller({ registry, store, broadcast });
+  const isMasterConv = (convId) => convId === store.MASTER_CONV_ID;
   const pty = createManager({
     broadcast,
     broadcastTerminal,
-    onFirstPrompt: (convId, prompt) => naming.nameFromPrompt(convId, prompt),
+    onFirstPrompt: (convId, prompt) => {
+      if (isMasterConv(convId)) return;
+      naming.nameFromPrompt(convId, prompt);
+    },
     onUserPrompt: (convId, line) => {
+      // 全局主 Chat 独立于任务组画布、A2A 流控与 Roadmap 时间线，避免打字/提交触发画布全量广播。
+      if (isMasterConv(convId)) return;
       flow?.onUserPrompt(convId, line);
       timeline?.beginRun({ convId, trigger: 'user', prompt: line });
     },
     onExit: (convId, exitCode) => {
-      timeline?.onPtyExit(convId, exitCode);
+      if (!isMasterConv(convId)) timeline?.onPtyExit(convId, exitCode);
       dispatcher?.onPtyExit(convId, exitCode);
     },
     onIdle: (convId) => {
-      naming.start(convId);
-      handoff?.onConvIdle(convId);
+      if (!isMasterConv(convId)) {
+        naming.start(convId);
+        handoff?.onConvIdle(convId);
+      }
       dispatcher?.onConvIdle(convId);
     },
     onStart: (convId, meta) => {
+      if (isMasterConv(convId)) return;
       handoff
         ?.deliverPendingLinks(convId, { afterStart: true, resume: meta?.resume })
         .catch((err) => {
@@ -241,10 +250,12 @@ async function startServer(options = {}) {
         });
     },
     onRunning: (convId) => {
+      if (isMasterConv(convId)) return;
       handoff?.onConvRunning(convId);
       flow?.onConvRunning(convId);
     },
     onReset: (convId) => {
+      if (isMasterConv(convId)) return;
       handoff?.onSessionReset(convId);
       flow?.onSessionReset(convId);
       dispatcher?.onConvReset(convId);

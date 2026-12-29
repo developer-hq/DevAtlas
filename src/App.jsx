@@ -851,8 +851,12 @@ export default function App() {
     };
   }, [notify]);
 
-  const active = findConversation(state, activeConvId);
-  const selectedNode = state?.nodes?.find((node) => node.id === selectedNodeId) || active?.node || null;
+  const active = useMemo(() => findConversation(state, activeConvId), [state, activeConvId]);
+  const activeNodeId = active?.node?.id || null;
+  const selectedNode = useMemo(
+    () => state?.nodes?.find((node) => node.id === selectedNodeId) || active?.node || null,
+    [active?.node, selectedNodeId, state?.nodes]
+  );
 
   useEffect(() => {
     if (activeConvId && state && !active) {
@@ -1656,7 +1660,7 @@ export default function App() {
       try {
         await api.deleteNode(nodeId);
         if (selectedNodeId === nodeId) setSelectedNodeId(null);
-        if (active?.node?.id === nodeId) {
+        if (activeNodeId === nodeId) {
           setActiveConvId(null);
           setDockOpen(false);
         }
@@ -1665,7 +1669,7 @@ export default function App() {
         notify(error.message);
       }
     },
-    [active, notify, selectedNodeId]
+    [activeNodeId, notify, selectedNodeId]
   );
 
   const saveNode = useCallback(
