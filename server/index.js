@@ -207,16 +207,22 @@ function resolveTerminalTarget(rawTarget, { convCwd = '', projectRoot = '' } = {
     }
   }
 
-  // 独立文件名（如 master.css / build_lesson_html.py）若不在根目录，在当前工作目录/项目内浅层查找。
-  const bareCandidate = variants.find((v) => v && !/[\\/]/.test(v) && /\.[A-Za-z0-9]{1,10}$/.test(v));
-  if (bareCandidate) {
+  // 独立文件名（如 master.css）或带尾斜杠的独立目录名（如 05_delivery/）若不在根目录，在工作目录/项目内浅层查找。
+  const bareDirCandidate = variants.find((v) => v && /^[^\\/]+[\\/]$/.test(v));
+  const bareFileCandidate = variants.find((v) => v && !/[\\/]/.test(v) && /\.[A-Za-z0-9]{1,10}$/.test(v));
+  const bareTarget = bareDirCandidate ? bareDirCandidate.replace(/[\\/]+$/, '') : bareFileCandidate;
+  if (bareTarget) {
     for (const dir of baseDirs) {
-      const found = findBareFileInDir(dir, bareCandidate);
+      const found = findBareFileInDir(dir, bareTarget);
       if (found) {
+        let isDir = false;
+        try {
+          isDir = fs.statSync(found).isDirectory();
+        } catch {}
         return {
-          kind: 'file',
+          kind: isDir ? 'dir' : 'file',
           target: found,
-          name: path.basename(found) || bareCandidate,
+          name: path.basename(found) || bareTarget,
         };
       }
     }

@@ -42,12 +42,13 @@ const IMAGE_MIME_RE = /^image\//i;
 const IMAGE_BATCH_GAP_MS = 120;
 const ACCEPTED_IMAGE_TYPES = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/*';
 
-// 终端内可 Ctrl+Click（macOS 为 ⌘+Click）直接用系统默认方式打开的链接与文件路径：
+// 终端内可 Ctrl+Click（macOS 为 ⌘+Click）直接用系统默认方式打开的链接、文件路径与相对目录：
 // 1. http(s):// / file:// URL
 // 2. Windows 绝对路径（含盘符、中文路径、:line:col）
 // 3. POSIX 绝对路径 / ~/ 路径
-// 4. 相对文件路径（支持中文名如 lessons/G1U1L1/05_delivery/G1U1L1_人工智能到底是什么_16K.pdf）
-// 5. 带常见扩展名的独立文件名（如 master.css / build_lesson_html.py）
+// 4. 相对文件路径（含中文名如 lessons/G1U1L1/05_delivery/G1U1L1_人工智能到底是什么_16K.pdf）
+// 5. 相对目录路径（如 lessons/G1U1L1/05_delivery、templates/grade1_master、./scripts、05_delivery/）
+// 6. 带常见扩展名的独立文件名（如 master.css / build_lesson_html.py）
 const STANDALONE_EXT =
   'pdf|html?|md|txt|json|ya?ml|css|scss|less|jsx?|tsx?|mjs|cjs|py|sh|ps1|cmd|bat|svg|png|jpe?g|webp|gif|bmp|mp4|mp3|wav|docx?|xlsx?|pptx?|csv|sql|xml|toml|ini|log';
 const PATH_SEG_CHAR = '[A-Za-z0-9_.\\-+@\\u4e00-\\u9fff\\u3400-\\u4dbf]';
@@ -55,18 +56,36 @@ const LINE_SUFFIX = '(?::\\d+(?::\\d+)?|#L?\\d+(?:[-–]L?\\d+)?)?';
 const TERMINAL_LINK_RE = new RegExp(
   [
     // 1. URL (http / https / file)
-    `(?:https?|file):\\/\\/[^\\s"'<>\\\`()\\[\\]{}，。；：！？（）【】「」]+`,
+    `(?:https?|HTTPS?|file|FILE):\\/\\/[^\\s"'<>\\\`()\\[\\]{}，。；：！？（）【】「」]+`,
     // 2. Windows 绝对路径 C:\... 或 C:/...
     `[A-Za-z]:[\\\\/][^\\s"'<>\\\`|*?\\u0000-\\u001f，。；！？（）【】「」]+`,
     // 3. ~/ 或常见 POSIX 绝对路径
     `(?:~\\/|\\/(?:Users|home|tmp|var|opt|etc|mnt|Volumes|Applications|Library)\\/)[^\\s"'<>\\\`|*?\\u0000-\\u001f，。；！？（）【】「」]+`,
-    // 4. 带目录分隔符的相对路径（至少含一级目录 + 扩展名）
+    // 4. 带目录分隔符的相对文件路径（含扩展名）
     `(?:\\.{1,2}[\\\\/]|${PATH_SEG_CHAR}+[\\\\/])(?:${PATH_SEG_CHAR}+[\\\\/])*${PATH_SEG_CHAR}+\\.[A-Za-z0-9]{1,10}${LINE_SUFFIX}`,
-    // 5. 独立文件名（限定常见文档/媒体/代码扩展名，避免误匹配版本号如 v1.2.3）
-    `(?<![A-Za-z0-9_./\\\\:-])${PATH_SEG_CHAR}+\\.(?:${STANDALONE_EXT})(?![A-Za-z0-9_])${LINE_SUFFIX}`,
+    // 5a. ./ 或 ../ 开头的相对目录（如 ./scripts、../1年级接力、./lessons/G1U1L1/）
+    `\\.{1,2}[\\\\/](?:${PATH_SEG_CHAR}+(?:[\\\\/]${PATH_SEG_CHAR}+)*)?[\\\\/]?`,
+    // 5b. 含 2 级及以上路径或尾随斜杠的相对目录（如 lessons/G1U1L1/05_delivery、scripts/、05_delivery/）
+    `(?<![A-Za-z0-9_./\\\\:-])${PATH_SEG_CHAR}+[\\\\/](?:${PATH_SEG_CHAR}+[\\\\/])+${PATH_SEG_CHAR}*[\\\\/]?`,
+    `(?<![A-Za-z0-9_./\\\\:-])${PATH_SEG_CHAR}+[\\\\/](?![A-Za-z0-9_.\\-+@\\u4e00-\\u9fff])`,
+    // 5c. 单级相对目录（如 server/cli、templates/grade1_master、lessons/G1U1L1）
+    `(?<![A-Za-z0-9_./\\\\:-])[a-z0-9_][a-z0-9_.\\-]*[\\\\/]${PATH_SEG_CHAR}{2,}[\\\\/]?`,
+    // 6. 独立文件名（限定常见文档/媒体/代码扩展名，避免误匹配版本号如 v1.2.3）
+    `(?<![A-Za-z0-9_./\\\\:-])${PATH_SEG_CHAR}+\\.(?:${STANDALONE_EXT}|${STANDALONE_EXT.toUpperCase()})(?![A-Za-z0-9_])${LINE_SUFFIX}`,
   ].join('|'),
-  'gi',
+  'g',
 );
+
+// 过滤容易误匹配为相对目录的日期/比例/缩写（如 2026/12/29、8/8、PDF/HTML）
+const NON_PATH_SLASH_RE = /^(?:\d{1,4}\/\d{1,2}(?:\/\d{1,4})?|\d+\/\d+|[A-Z]{1,6}\/[A-Z]{1,6})$/;
+
+function isLikelyFalsePositiveLink(text) {
+  if (!text || text.length < 2) return true;
+  if (NON_PATH_SLASH_RE.test(text)) return true;
+  // 纯数字加斜杠（如 8/、12/）不是目录
+  if (/^\d+[\\/]$/.test(text)) return true;
+  return false;
+}
 
 function isOpenLinkModifier(event) {
   if (!event) return false;
@@ -555,7 +574,7 @@ const TerminalView = React.forwardRef(function TerminalView(
         while ((match = TERMINAL_LINK_RE.exec(text)) !== null) {
           const raw = match[0];
           const cleaned = trimLinkPunctuation(raw);
-          if (!cleaned || cleaned.length < 3) continue;
+          if (!cleaned || isLikelyFalsePositiveLink(cleaned)) continue;
           const startIdx = match.index;
           const endIdx = startIdx + cleaned.length - 1;
           const startPos = charMap[startIdx];
