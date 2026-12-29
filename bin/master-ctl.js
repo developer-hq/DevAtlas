@@ -44,12 +44,20 @@ const ACTIONS = [
   'toggle-todo',
   'delete-todo',
   'update-project-skills',
+  'dispatch-task',
+  'dispatch-batch',
+  'steer-worker',
+  'cancel-dispatch',
+  'retry-dispatch',
 ];
 
-const HELP = `DevAtlas Global Master Chat CLI
+const HELP = `DevAtlas Global Master Chat CLI (SuperAgent Router)
 
 Usage:
   master-ctl.js overview
+  master-ctl.js dispatches [--status active|completed|failed|all]
+  master-ctl.js dispatch-detail <dispatchId>
+  master-ctl.js worker-output <convId>
   master-ctl.js action <actionName> --summary "<human summary>" --json '<payloadJson>'
   master-ctl.js action <actionName> --summary "<human summary>" --json-file <path>
   master-ctl.js action <actionName> --summary "<human summary>" --stdin
@@ -59,7 +67,14 @@ Environment:
   DEVATLAS_SERVER   Backend base URL (default: http://127.0.0.1:5178)
   DEVATLAS_MASTER_APPROVAL  "required" while the human approval gate is active
 
-Supported actions and example payloads:
+SuperAgent Dispatch actions (auto-dispatched when autoDispatch is ON):
+  dispatch-task           {"nodeId":"<id>","convId":"<optional>","freshWorker":false,"cliType":"claude","workerTitle":"Worker","goal":"Short goal","prompt":"Detailed instruction","acceptance":"How to verify","dependsOn":["<dispatchId>"],"autoReport":true,"timeoutMs":600000}
+  dispatch-batch          {"autoReport":true,"tasks":[{"key":"api","nodeId":"<id>","goal":"...","prompt":"..."},{"key":"ui","nodeId":"<id>","dependsOn":["api"],"freshWorker":true,"prompt":"..."}]}
+  steer-worker            {"convId":"<convId>","dispatchId":"<optional>","message":"Follow-up instruction or answer","wakeIfStopped":true}
+  cancel-dispatch         {"dispatchId":"<id>","reason":"No longer needed"}
+  retry-dispatch          {"dispatchId":"<id>"}
+
+Workspace mutation actions:
   create-node             {"title":"Design","subtitle":"NEW GROUP","color":"#6aa9f0","cwd":"","x":120,"y":80,"taskCard":{"why":"..."},"skills":[]}
   update-node             {"nodeId":"<id>","patch":{"title":"Renamed","taskCard":{"percent":60}}}
   delete-node             {"nodeId":"<id>"}
@@ -219,6 +234,46 @@ async function main() {
     } else {
       process.stdout.write(`${res.text || ''}\n`);
     }
+    return res.ok ? 0 : 1;
+  }
+
+  if (command === 'dispatches') {
+    let status = 'all';
+    const rest = argv.slice(1);
+    for (let i = 0; i < rest.length; i += 1) {
+      const arg = rest[i];
+      if (arg === '--status' && rest[i + 1]) {
+        status = String(rest[i + 1]).trim();
+        i += 1;
+      } else if (arg.startsWith('--status=')) {
+        status = arg.slice('--status='.length).trim();
+      }
+    }
+    const qs = status ? `?status=${encodeURIComponent(status)}` : '';
+    const res = await request('GET', `/api/master/dispatches${qs}`);
+    process.stdout.write(
+      `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+    );
+    return res.ok ? 0 : 1;
+  }
+
+  if (command === 'dispatch-detail') {
+    const id = String(argv[1] || '').trim();
+    if (!id) throw new Error('Missing dispatchId. Usage: master-ctl.js dispatch-detail <dispatchId>');
+    const res = await request('GET', `/api/master/dispatches/${encodeURIComponent(id)}`);
+    process.stdout.write(
+      `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+    );
+    return res.ok ? 0 : 1;
+  }
+
+  if (command === 'worker-output') {
+    const convId = String(argv[1] || '').trim();
+    if (!convId) throw new Error('Missing convId. Usage: master-ctl.js worker-output <convId>');
+    const res = await request('GET', `/api/master/workers/${encodeURIComponent(convId)}/output`);
+    process.stdout.write(
+      `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+    );
     return res.ok ? 0 : 1;
   }
 

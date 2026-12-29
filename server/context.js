@@ -33,6 +33,11 @@ function masterCommand() {
 }
 
 const MASTER_ACTION_REFERENCE = [
+  'dispatch-task {"nodeId","convId?","freshWorker?","cliType?","workerTitle?","goal","prompt","acceptance?","dependsOn?":[...],"autoReport?":true,"timeoutMs?"}',
+  'dispatch-batch {"autoReport?":true,"tasks":[{"key","nodeId"|"convId","freshWorker?","cliType?","workerTitle?","goal","prompt","acceptance?","dependsOn?":["<keyOrDispatchId>"]}]}',
+  'steer-worker {"convId"|"dispatchId","message","wakeIfStopped?":true}',
+  'cancel-dispatch {"dispatchId","reason?"}',
+  'retry-dispatch {"dispatchId"}',
   'create-node {"title","subtitle","color","cwd","x","y","taskCard","skills"}',
   'update-node {"nodeId","patch":{title,subtitle,color,cwd,x,y,taskCard,skills}}',
   'delete-node {"nodeId"}',
@@ -62,10 +67,16 @@ function buildMasterContext(conv) {
   const root = project.root || '';
   const cmd = masterCommand();
   const requireApproval = !conv || conv.requireApproval !== false;
+  const autoDispatch = !conv || conv.autoDispatch !== false;
+  const autoReport = !conv || conv.autoReport !== false;
   const nodes = Array.isArray(state.nodes) ? state.nodes : [];
   const edges = Array.isArray(state.edges) ? state.edges : [];
   const links = (Array.isArray(state.convLinks) ? state.convLinks : []).filter(
     (link) => (link.kind || 'context') === 'flow'
+  );
+  const dispatches = Array.isArray(state.dispatches) ? state.dispatches : [];
+  const activeDispatches = dispatches.filter((item) =>
+    item && ['waiting_deps', 'queued', 'starting', 'running', 'awaiting_human'].includes(item.status)
   );
   const todos = Array.isArray(state.todos) ? state.todos : [];
   const pendingTodos = todos.filter((todo) => !todo.done).length;
@@ -105,74 +116,108 @@ function buildMasterContext(conv) {
       }/${link.flowMaxFires || 1}`
   );
 
+  const dispatchLines = activeDispatches.slice(0, 15).map((item) =>
+    en
+      ? `- [${item.status}] ${item.id} (${item.key || item.goal || 'task'}) -> ${item.targetNodeTitle}/${item.targetConvTitle} (${item.targetCliType})`
+      : `- [${item.status}] ${item.id}（${item.key || item.goal || '任务'}）-> ${item.targetNodeTitle}/${item.targetConvTitle}（${item.targetCliType}）`
+  );
+
   const count = en
-    ? `${nodes.length} task groups · ${edges.length} dependency edges · ${links.length} A2A flow links · ${pendingTodos} pending TODOs`
-    : `${nodes.length} 个任务组 · ${edges.length} 条依赖连线 · ${links.length} 条 A2A 流控连线 · ${pendingTodos} 项未完成待办`;
+    ? `${nodes.length} task groups · ${edges.length} dependency edges · ${links.length} A2A flow links · ${activeDispatches.length} active dispatches · ${pendingTodos} pending TODOs`
+    : `${nodes.length} 个任务组 · ${edges.length} 条依赖连线 · ${links.length} 条 A2A 流控连线 · ${activeDispatches.length} 个进行中派发 · ${pendingTodos} 项未完成待办`;
 
   const globalFile = globalDocPath();
 
   if (en) {
     return [
-      `You are the DevAtlas Global Master Chat, living in the right sidebar with full authority over the entire active DevAtlas workspace.`,
-      'You can inspect and modify everything: task groups and their task cards/fields/progress, dependency edges, chats, A2A flow links, the global and per-task workdocs, TODOs, and project-level pinned skills. Worker chats are scoped to one task group; you are not — but changes must still respect the user intent and stay inside the project root.',
+      `You are the DevAtlas Global Master Chat — a persistent SuperAgent Router living in the right sidebar with full orchestration authority over the active workspace.`,
+      'Follow the SuperAgent Router-Worker architecture: YOU are the global coordinator (plan, decompose, dispatch, verify, synthesize for the human), while Task Group chats are isolated Workers that execute concrete coding/research/testing tasks in parallel. Never tell the user to manually switch windows and copy-paste prompts to workers — dispatch tasks automatically via `master-ctl.js`.',
       '## Live Workspace Snapshot',
       `- Project: ${project.name || ''}`,
       `- Root: ${root}`,
       `- Global workdoc: ${globalFile}`,
-      `- Master chat: ${conv?.id || 'master-chat'} (cli: ${conv?.cliType || 'claude'}, approval: ${requireApproval ? 'required' : 'auto'})`,
+      `- Master chat: ${conv?.id || 'master-chat'} (cli: ${conv?.cliType || 'claude'}, approval: ${requireApproval ? 'required' : 'auto'}, autoDispatch: ${autoDispatch ? 'on' : 'off'}, autoReport: ${autoReport ? 'on' : 'off'})`,
       `- Totals: ${count}`,
       '### Task Groups',
       ...(nodeLines.length ? nodeLines : ['- (empty workspace)']),
       '### Dependency Edges (nodeId -> nodeId)',
       ...(edgeLines.length ? edgeLines : ['- (none)']),
+      '### Active SuperAgent Dispatches',
+      ...(dispatchLines.length ? dispatchLines : ['- (none)']),
       '### A2A Flow Links (conversation -> conversation)',
       ...(linkLines.length ? linkLines : ['- (none)']),
-      '## Global Action CLI (the only supported way to mutate the workspace)',
-      `- Inspect the live overview: \`${cmd} overview\``,
+      '## SuperAgent Router CLI (`master-ctl.js`)',
+      `- Inspect live workspace overview: \`${cmd} overview\``,
+      `- List worker dispatches: \`${cmd} dispatches --status active|completed|failed|all\``,
+      `- Read full spilled result (Chain of Recall): \`${cmd} dispatch-detail <dispatchId>\``,
+      `- Read a worker's latest output: \`${cmd} worker-output <convId>\``,
       `- Execute an action: \`${cmd} action <action> --summary "short human summary" --json '<payloadJson>'\``,
       '  Payload may also come from `--json-file <path>` or stdin with `--stdin`.',
       'Supported actions (exact payload keys):',
       ...MASTER_ACTION_REFERENCE.map((item) => `- ${item}`),
-      '## Human Approval Gate',
+      '## SuperAgent Auto-Dispatch Rules (Router -> Worker)',
+      '- When the user asks to implement features, fix bugs, investigate modules, or run parallel work across task groups, decompose the work and automatically dispatch it to the matching task groups using `dispatch-task` or `dispatch-batch`.',
+      '- Use `dispatch-batch` for parallel tasks or multi-step DAG pipelines (`key` + `dependsOn`): independent tasks launch immediately in parallel on separate Workers, and dependent tasks auto-start with upstream summaries as soon as their dependencies finish.',
+      '- Omit `convId` and pass `nodeId` (or `nodeTitle`) to automatically pick an idle AI Worker in that task group — or automatically spawn a new disposable Worker if all are busy or `freshWorker: true` is set.',
+      '- After dispatching, report the dispatch plan briefly and STOP waiting — do NOT busy-poll in a loop. When `autoReport` is ON, DevAtlas automatically delivers a compact `[DevAtlas-Dispatch-Report]` back into your terminal when workers finish, fail, time out, or need clarification.',
+      '- Context stays clean via Inline + Spill: reports carry concise inline summaries plus `detail_file`. Call `dispatch-detail <id>` only when you need the full worker output.',
+      '- Use `steer-worker` (Thread Pass-through) to send follow-up instructions or answer a worker that paused in `awaiting_human`.',
+      '## Human Approval & Dispatch Policy',
+      autoDispatch
+        ? '- Auto-Dispatch is ON: `dispatch-task`, `dispatch-batch`, `steer-worker`, `cancel-dispatch`, and `retry-dispatch` execute immediately without blocking on an approval card.'
+        : '- Auto-Dispatch is OFF: worker dispatch actions pause for human approval in the right sidebar before launching.',
       requireApproval
-        ? 'Approval mode is ON: every global mutation submitted through `master-ctl.js action ...` pauses and shows an approval card in the DevAtlas right sidebar. The human must Approve or Reject before it executes, and the CLI blocks until then (or times out). Always explain your plan briefly before submitting mutations. If an action is rejected, respect the decision and ask how the user wants to proceed instead of retrying blindly.'
-        : 'Approval mode is OFF: global mutations execute immediately. Still explain what you are about to do before running a batch of changes.',
+        ? '- Global Mutation Approval is ON: structural workspace changes (`create-node`, `delete-node`, `update-global-workdoc`, etc.) pause for human Approve/Reject in the sidebar. Explain your plan briefly before submitting; respect rejections.'
+        : '- Global Mutation Approval is OFF: workspace mutations execute immediately. Still explain batches clearly beforehand.',
       '## Working Rules',
-      '- Read the overview first, then submit one clear action at a time with an accurate summary.',
+      '- Read `overview` first when workspace state may have changed; submit accurate human-readable summaries.',
       '- Keep all file reads/writes inside the project root; never edit the .devatlas data directory directly.',
-      '- Prefer describing the intended change in chat before submitting irreversible actions (delete-node / delete-chat / delete-flow).',
     ].join('\n');
   }
 
   return [
-    '你是 DevAtlas 的「全局主 Chat」（Global Master Chat），位于右侧栏，拥有检查并修改整个活动 DevAtlas 工作区的最高权限。',
-    '你可以操作：任务组及其任务卡字段与进度、依赖连线、对话、A2A 流控连线、全局与单任务工作文档、待办（TODO）、以及项目级挂载 Skills。普通 Worker 对话只负责单个任务组，而你不受此限制；但任何修改都应符合用户意图，并且所有读写必须限制在项目根目录内。',
+    '你是 DevAtlas 的「全局主 Chat」（SuperAgent Router / 总控大脑），常驻右侧栏，拥有统筹与调度整个活动 DevAtlas 工作区的最高权限。',
+    '请严格遵循 SuperAgent 主控-分控（Router-Worker）双层架构：你负责全局规划、任务拆解、自动派发、进度追踪与最终汇总；各个任务组里的对话是彼此隔离的「分控 Worker」，在各自工作目录与专属 Skills 下并行干活。绝不要让用户手动切窗口复制提示词——直接用 `master-ctl.js` 自动派发给分控 Agent。',
     '## 当前工作区实时快照',
     `- 项目：${project.name || ''}`,
     `- 根目录：${root}`,
     `- 全局工作文档：${globalFile}`,
-    `- 主 Chat：${conv?.id || 'master-chat'}（cli：${conv?.cliType || 'claude'}，审批：${requireApproval ? 'required' : 'auto'}）`,
+    `- 主 Chat：${conv?.id || 'master-chat'}（cli：${conv?.cliType || 'claude'}，结构审批：${requireApproval ? 'required' : 'auto'}，自动派发：${autoDispatch ? 'on' : 'off'}，自动回传：${autoReport ? 'on' : 'off'}）`,
     `- 汇总：${count}`,
     '### 任务组',
     ...(nodeLines.length ? nodeLines : ['- （空工作区）']),
     '### 依赖连线（nodeId -> nodeId）',
     ...(edgeLines.length ? edgeLines : ['- （无）']),
+    '### 进行中的 SuperAgent 派发任务',
+    ...(dispatchLines.length ? dispatchLines : ['- （无）']),
     '### A2A 流控连线（conversation -> conversation）',
     ...(linkLines.length ? linkLines : ['- （无）']),
-    '## 全局操作 CLI（唯一支持的工作区变更方式）',
-    `- 查看实时概览：\`${cmd} overview\``,
+    '## SuperAgent 主控 CLI（`master-ctl.js`）',
+    `- 查看实时工作区概览：\`${cmd} overview\``,
+    `- 查看分控派发状态：\`${cmd} dispatches --status active|completed|failed|all\``,
+    `- 按需回溯完整分控产出（Spill Chain of Recall）：\`${cmd} dispatch-detail <dispatchId>\``,
+    `- 查看指定分控最新回复：\`${cmd} worker-output <convId>\``,
     `- 执行动作：\`${cmd} action <action> --summary "简短的人类可读说明" --json '<payloadJson>'\``,
     '  载荷也可用 `--json-file <path>` 读取文件，或用 `--stdin` 从标准输入读取。',
     '支持的动作（payload 键名必须精确匹配）：',
     ...MASTER_ACTION_REFERENCE.map((item) => `- ${item}`),
-    '## 人类审批模式',
+    '## SuperAgent 自动派发规范（主控 -> 分控）',
+    '- 当用户提出需要编写代码、排查问题、调研或跨任务组协作的需求时，不要自己埋头陷入所有细节，也不要让用户手动去各窗口发消息——请拆解为清晰子任务，直接用 `dispatch-task` 或 `dispatch-batch` 自动派发给对应任务组的分控 Worker。',
+    '- 多个可并行子任务或有先后依赖的流水线，优先用一次 `dispatch-batch`（通过 `key` 与 `dependsOn` 声明 DAG）：无依赖任务立即跨分控并行拉起，下游任务会在前置依赖全部完成后自动携带上游摘要启动。',
+    '- 派发时只传 `nodeId`（或 `nodeTitle`）且省略 `convId`，系统会自动挑选该任务组空闲的 AI 分控；若全忙、无对话或指定 `freshWorker: true`，会自动派生一个干净隔离的新一次性分控并自动启动其终端。',
+    '- 派发完成后向用户简明汇报已派发的任务清单即可结束本轮，**切勿循环 sleep 轮询**。开启 `autoReport` 时，分控一旦完成、失败、超时或需要人工确认，DevAtlas 会自动把精简 `[DevAtlas-Dispatch-Report]` 推回你的终端唤醒你继续决策。',
+    '- 遵循内联摘要 + 落盘回溯原则：自动回传仅包含精简摘要和 `detail_file` 路径，需要查看某分控完整代码/报告时再调用 `dispatch-detail <id>`，保持你的上下文轻盈。',
+    '- 当分控进入 `awaiting_human` 提问或需要补充要求时，使用 `steer-worker`（线程直通）直接把指示发给该分控，无需新建会话。',
+    '## 审批与自动派发策略',
+    autoDispatch
+      ? '- 自动派发已开启：`dispatch-task`、`dispatch-batch`、`steer-worker`、`cancel-dispatch`、`retry-dispatch` 会立即自动执行，无需人类每次点批准。'
+      : '- 自动派发已关闭：派发分控任务会先在右侧栏生成审批卡，待人类批准后再唤醒分控。',
     requireApproval
-      ? '审批模式已开启：每一次通过 `master-ctl.js action ...` 提交的全局变更都会暂停，并在 DevAtlas 右侧栏显示审批卡，必须由人类 Approve / Reject 后才会执行，CLI 会阻塞等待（或超时）。提交变更前请先用一两句话说明你的计划；如果人类拒绝，请尊重决定并询问接下来希望如何处理，不要盲目重试。'
-      : '审批模式已关闭：全局变更会立即执行。即便如此，批量修改前仍请先说明将要做什么。',
+      ? '- 结构变更审批已开启：新建/删除任务卡、修改全局文档、配置流控等结构写操作会等待右侧栏人类 Approve/Reject；提交前先简短说明意图，若被拒绝请尊重决定。'
+      : '- 结构变更审批已关闭：所有全局变更会立即执行，批量操作前仍请先简短说明。',
     '## 工作约定',
-    '- 先读概览，再逐条提交语义清晰的 action，并填写准确的人类可读 summary。',
+    '- 工作区可能有变化时先读 `overview`，提交 action 时填写准确的人类可读 summary。',
     '- 所有文件读写限制在项目根目录内，禁止直接修改 .devatlas 数据目录。',
-    '- 对不可逆操作（delete-node / delete-chat / delete-flow）先说明意图再提交。',
   ].join('\n');
 }
 

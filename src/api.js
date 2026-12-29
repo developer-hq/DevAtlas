@@ -261,7 +261,7 @@ export const api = {
   listFs: (dirPath = '') =>
     request(`/api/fs/list${dirPath ? `?path=${encodeURIComponent(dirPath)}` : ''}`),
   mkdirFs: (parent, name) => request('/api/fs/mkdir', { method: 'POST', body: { parent, name } }),
-  // 全局主 Chat：右侧栏常驻总控会话 + 人类审批门禁。
+  // 全局主 Chat：右侧栏常驻总控会话 + 人类审批门禁 + SuperAgent 自动派发。
   getMaster: () => request('/api/master'),
   updateMaster: (payload) => request('/api/master', { method: 'PATCH', body: payload }),
   getMasterApprovals: () => request('/api/master/approvals'),
@@ -274,4 +274,17 @@ export const api = {
     }),
   clearMasterApprovals: () =>
     request('/api/master/approvals/clear', { method: 'POST' }),
+  getMasterDispatches: (status = 'all') =>
+    request(`/api/master/dispatches${status ? `?status=${encodeURIComponent(status)}` : ''}`),
+  getMasterDispatchDetail: (id) =>
+    request(`/api/master/dispatches/${encodeURIComponent(id)}`),
+  cancelMasterDispatch: (id, reason = '') =>
+    request(`/api/master/dispatches/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: { reason },
+    }),
+  retryMasterDispatch: (id) =>
+    request(`/api/master/dispatches/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
+  clearMasterDispatches: () =>
+    request('/api/master/dispatches/clear', { method: 'POST' }),
 };

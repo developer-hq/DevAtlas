@@ -22,7 +22,7 @@ const SYNTHETIC_SPAN_MS = 12000;
 const BACKFILL_FALLBACK_SPAN_MS = 90 * 1000;
 
 const STATUSES = ['running', 'done', 'stopped', 'exited'];
-const TRIGGERS = ['user', 'a2a', 'session'];
+const TRIGGERS = ['user', 'a2a', 'master', 'session'];
 
 function asId(value) {
   return String(value == null ? '' : value).trim();

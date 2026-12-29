@@ -33,6 +33,20 @@ const SUPPORTED_ACTIONS = new Set([
   'toggle-todo',
   'delete-todo',
   'update-project-skills',
+  // SuperAgent 主控 -> 分控自动派发动作
+  'dispatch-task',
+  'dispatch-batch',
+  'steer-worker',
+  'cancel-dispatch',
+  'retry-dispatch',
+]);
+
+const DISPATCH_ACTIONS = new Set([
+  'dispatch-task',
+  'dispatch-batch',
+  'steer-worker',
+  'cancel-dispatch',
+  'retry-dispatch',
 ]);
 
 const LIST_ACTIONS = [
@@ -52,6 +66,11 @@ const LIST_ACTIONS = [
   'toggle-todo',
   'delete-todo',
   'update-project-skills',
+  'dispatch-task',
+  'dispatch-batch',
+  'steer-worker',
+  'cancel-dispatch',
+  'retry-dispatch',
 ];
 
 function badInput(message) {
@@ -70,7 +89,7 @@ function bytesOf(text) {
   return Buffer.byteLength(String(text == null ? '' : text), 'utf8');
 }
 
-function createMasterController({ store, workdoc, flow, broadcast, onStateChange } = {}) {
+function createMasterController({ store, workdoc, flow, dispatcher, broadcast, onStateChange } = {}) {
   // 最新在前，最多保留 60 条；waiters 仅保存等待人类决定的 Promise。
   const approvals = [];
   const waiters = new Map();
@@ -157,9 +176,24 @@ function createMasterController({ store, workdoc, flow, broadcast, onStateChange
             id: masterChat.id,
             cliType: masterChat.cliType,
             requireApproval: masterChat.requireApproval !== false,
+            autoDispatch: masterChat.autoDispatch !== false,
+            autoReport: masterChat.autoReport !== false,
             status: masterChat.status,
           }
         : null,
+      dispatches: dispatcher
+        ? dispatcher.getSummary({ status: 'all' })
+        : {
+            counts: {
+              total: (state.dispatches || []).length,
+              active: 0,
+              awaitingHuman: 0,
+              completed: 0,
+              failed: 0,
+              pendingMasterReports: 0,
+            },
+            dispatches: (state.dispatches || []).slice(0, 20),
+          },
       nodes: (state.nodes || []).map((node) => ({
         id: node.id,
         title: node.title,
@@ -367,6 +401,45 @@ function createMasterController({ store, workdoc, flow, broadcast, onStateChange
         result = { pinnedSkills };
         break;
       }
+      case 'dispatch-task': {
+        if (!dispatcher) throw badInput('SuperAgent dispatcher is not available');
+        result = dispatcher.dispatchTask(p);
+        break;
+      }
+      case 'dispatch-batch': {
+        if (!dispatcher) throw badInput('SuperAgent dispatcher is not available');
+        result = dispatcher.dispatchBatch(p);
+        break;
+      }
+      case 'steer-worker': {
+        if (!dispatcher) throw badInput('SuperAgent dispatcher is not available');
+        result = await dispatcher.steerWorker(p);
+        break;
+      }
+      case 'cancel-dispatch': {
+        if (!dispatcher) throw badInput('SuperAgent dispatcher is not available');
+        const dispatchId = requireValue(p.dispatchId || p.id, 'dispatchId is required');
+        const cancelled = dispatcher.cancelDispatch(dispatchId, p.reason);
+        if (!cancelled.ok) {
+          const error = badInput(cancelled.error || 'Failed to cancel dispatch');
+          error.status = cancelled.status || 409;
+          throw error;
+        }
+        result = { dispatch: cancelled.dispatch };
+        break;
+      }
+      case 'retry-dispatch': {
+        if (!dispatcher) throw badInput('SuperAgent dispatcher is not available');
+        const dispatchId = requireValue(p.dispatchId || p.id, 'dispatchId is required');
+        const retried = dispatcher.retryDispatch(dispatchId);
+        if (!retried.ok) {
+          const error = badInput(retried.error || 'Failed to retry dispatch');
+          error.status = retried.status || 409;
+          throw error;
+        }
+        result = { dispatch: retried.dispatch };
+        break;
+      }
       default:
         throw badInput(`Unsupported action: ${name}`);
     }
@@ -406,9 +479,14 @@ function createMasterController({ store, workdoc, flow, broadcast, onStateChange
         : {};
     const summary = String(options.summary || action);
     const wait = options.wait !== false;
-    const requireApproval = store.getMasterChat()?.requireApproval !== false;
+    const masterChat = store.getMasterChat();
+    const requireApproval = masterChat?.requireApproval !== false;
+    const autoDispatch = masterChat?.autoDispatch !== false;
+    // SuperAgent 自动派发开启时，派发/直通/取消/重试分控任务自动放行，
+    // 而删除节点/修改结构等全局写操作仍严格遵守人类审批门禁。
+    const shouldAutoApprove = !requireApproval || (DISPATCH_ACTIONS.has(action) && autoDispatch);
 
-    if (!requireApproval) {
+    if (shouldAutoApprove) {
       const createdAt = new Date().toISOString();
       const item = {
         id: crypto.randomUUID(),
@@ -587,5 +665,6 @@ function createMasterController({ store, workdoc, flow, broadcast, onStateChange
 module.exports = {
   createMasterController,
   SUPPORTED_ACTIONS,
+  DISPATCH_ACTIONS,
   LIST_ACTIONS,
 };

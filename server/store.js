@@ -52,7 +52,25 @@ const TASK_DEFAULT = {
 
 const MAX_TIMELINE_RUNS = 800;
 const TIMELINE_STATUSES = ['running', 'done', 'stopped', 'exited'];
-const TIMELINE_TRIGGERS = ['user', 'a2a', 'session'];
+const TIMELINE_TRIGGERS = ['user', 'a2a', 'master', 'session'];
+
+// ---------------- SuperAgent 主控自动派发任务（Router -> Worker） ----------------
+
+const MAX_DISPATCHES = 120;
+const DISPATCH_STATUSES = [
+  'waiting_deps',
+  'queued',
+  'starting',
+  'running',
+  'awaiting_human',
+  'completed',
+  'failed',
+  'timed_out',
+  'cancelled',
+  'blocked',
+  'interrupted',
+];
+const ACTIVE_DISPATCH_STATUSES = new Set(['waiting_deps', 'queued', 'starting', 'running']);
 
 // ---------------- 对话连线：上下文 / A2A 流控 ----------------
 
@@ -127,8 +145,12 @@ function defaultMasterChat(existing = null, settingsOverride = null) {
     status,
     startedBefore: Boolean(source?.startedBefore),
     lastExitCode: source?.lastExitCode ?? null,
-    // 默认开启人类审批门禁：所有全局变更必须由人类确认。
+    // 默认开启人类审批门禁：所有全局结构变更必须由人类确认。
     requireApproval: source?.requireApproval === false ? false : true,
+    // SuperAgent 自动派发默认开启：主控可直接向分控 Worker 派发任务，无需每次手动点确认。
+    autoDispatch: source?.autoDispatch === false ? false : true,
+    // SuperAgent 事件驱动自动回传：分控 Worker 完成/异常/需确认时自动向主控汇报摘要。
+    autoReport: source?.autoReport === false ? false : true,
     createdAt: source?.createdAt || new Date().toISOString(),
     lastActiveAt: source?.lastActiveAt || null,
     startedAt: source?.startedAt || null,
@@ -277,6 +299,86 @@ function normalizeTimelineRuns(rawList, convIndex) {
   return capTimelineRuns(runs);
 }
 
+// ---------------- SuperAgent 派发任务持久化 ----------------
+
+function normalizeDispatch(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : crypto.randomUUID();
+  const status = DISPATCH_STATUSES.includes(raw.status) ? raw.status : 'queued';
+  const dependsOn = Array.isArray(raw.dependsOn)
+    ? [...new Set(raw.dependsOn.map((item) => String(item || '').trim()).filter(Boolean))]
+    : [];
+  const timeoutMs = Number(raw.timeoutMs);
+  return {
+    id,
+    batchId: typeof raw.batchId === 'string' && raw.batchId.trim() ? raw.batchId.trim() : null,
+    key: typeof raw.key === 'string' && raw.key.trim() ? raw.key.trim().slice(0, 64) : null,
+    token:
+      typeof raw.token === 'string' && raw.token.trim()
+        ? raw.token.trim()
+        : `DevAtlas-Dispatch:D-${crypto.randomBytes(4).toString('hex')}`,
+    targetNodeId: typeof raw.targetNodeId === 'string' ? raw.targetNodeId.trim() : '',
+    targetNodeTitle: clampText(raw.targetNodeTitle, 120),
+    targetNodeColor: typeof raw.targetNodeColor === 'string' ? raw.targetNodeColor.trim() : '',
+    targetConvId: typeof raw.targetConvId === 'string' ? raw.targetConvId.trim() : '',
+    targetConvTitle: clampText(raw.targetConvTitle, 120),
+    targetCliType: normalizeCliType(raw.targetCliType || 'claude'),
+    freshWorker: Boolean(raw.freshWorker),
+    spawnedWorker: Boolean(raw.spawnedWorker),
+    workerTitle: clampText(raw.workerTitle, 120),
+    goal: clampText(raw.goal, 240),
+    prompt: clampText(raw.prompt, 8000),
+    acceptance: clampText(raw.acceptance, 2000),
+    dependsOn,
+    autoReport: raw.autoReport !== false,
+    timeoutMs:
+      Number.isFinite(timeoutMs) && timeoutMs >= 30000
+        ? Math.min(30 * 60 * 1000, Math.round(timeoutMs))
+        : 10 * 60 * 1000,
+    status,
+    createdAt: normalizeIsoOrNull(raw.createdAt) || new Date().toISOString(),
+    dispatchedAt: normalizeIsoOrNull(raw.dispatchedAt),
+    completedAt: normalizeIsoOrNull(raw.completedAt),
+    reportedAt: normalizeIsoOrNull(raw.reportedAt),
+    summarySnippet: clampText(raw.summarySnippet, 320),
+    error: clampText(raw.error, 600),
+    resultFile: typeof raw.resultFile === 'string' ? raw.resultFile : '',
+    transcriptFile: typeof raw.transcriptFile === 'string' ? raw.transcriptFile : '',
+    awaitingHuman: Boolean(raw.awaitingHuman),
+    retryCount: Number.isFinite(Number(raw.retryCount)) ? Math.max(0, Math.floor(Number(raw.retryCount))) : 0,
+  };
+}
+
+function capDispatches(list) {
+  if (!Array.isArray(list)) return [];
+  const sorted = list
+    .slice()
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+  return sorted.length > MAX_DISPATCHES ? sorted.slice(0, MAX_DISPATCHES) : sorted;
+}
+
+/**
+ * 冷启动恢复：服务重启后任何正在运行或排队的派发都不可能继续存活，
+ * 统一回收为 interrupted（可一键重试），保留历史记录不丢失。
+ */
+function normalizeDispatches(rawList) {
+  const source = Array.isArray(rawList) ? rawList : [];
+  const result = [];
+  for (const raw of source) {
+    const item = normalizeDispatch(raw);
+    if (!item) continue;
+    if (ACTIVE_DISPATCH_STATUSES.has(item.status)) {
+      item.status = 'interrupted';
+      item.completedAt = item.completedAt || new Date().toISOString();
+      if (!item.error) {
+        item.error = 'DevAtlas restarted while this dispatch was in flight';
+      }
+    }
+    result.push(item);
+  }
+  return capDispatches(result);
+}
+
 function normalize(raw) {
   const rawObj = raw && typeof raw === 'object' ? raw : null;
   const projectRoot = getProjectRoot();
@@ -391,6 +493,7 @@ function normalize(raw) {
     for (const conv of node.conversations) convIndex.set(conv.id, { node, conv });
   }
   next.timelineRuns = normalizeTimelineRuns(next.timelineRuns, convIndex);
+  next.dispatches = normalizeDispatches(next.dispatches);
   next.convLinks = Array.isArray(next.convLinks)
     ? next.convLinks
         .filter(
@@ -802,13 +905,15 @@ function updateConversation(convId, patch) {
     'windowMode',
     'sessionId',
     'requireApproval',
+    'autoDispatch',
+    'autoReport',
   ];
   for (const key of allowed) {
     if (patch[key] !== undefined) {
       if (key === 'sessionId') {
         conv.sessionId = typeof patch.sessionId === 'string' ? patch.sessionId.trim() : '';
-      } else if (key === 'requireApproval') {
-        conv.requireApproval = patch.requireApproval !== false;
+      } else if (key === 'requireApproval' || key === 'autoDispatch' || key === 'autoReport') {
+        conv[key] = patch[key] !== false;
       } else {
         conv[key] = key === 'windowMode' && patch[key] !== 'multi' ? 'single' : patch[key];
       }
@@ -1402,6 +1507,72 @@ function removeTimelineRunsForConv(convId) {
   return before.length - after.length;
 }
 
+// ---------------- SuperAgent 派发任务 CRUD ----------------
+
+function listDispatches() {
+  const current = get();
+  if (!Array.isArray(current.dispatches)) current.dispatches = [];
+  return current.dispatches;
+}
+
+function findDispatch(id) {
+  const value = String(id == null ? '' : id).trim();
+  if (!value) return null;
+  return listDispatches().find((item) => item.id === value) || null;
+}
+
+function addDispatch(data = {}) {
+  const current = get();
+  if (!Array.isArray(current.dispatches)) current.dispatches = [];
+  const item = normalizeDispatch(data);
+  if (!item) return null;
+  current.dispatches.unshift(item);
+  current.dispatches = capDispatches(current.dispatches);
+  saveSoon();
+  return findDispatch(item.id);
+}
+
+function updateDispatch(id, patch = {}) {
+  const item = findDispatch(id);
+  if (!item || !patch || typeof patch !== 'object') return null;
+  if (patch.targetNodeId !== undefined) item.targetNodeId = String(patch.targetNodeId || '').trim();
+  if (patch.targetNodeTitle !== undefined) item.targetNodeTitle = clampText(patch.targetNodeTitle, 120);
+  if (patch.targetNodeColor !== undefined) item.targetNodeColor = String(patch.targetNodeColor || '').trim();
+  if (patch.targetConvId !== undefined) item.targetConvId = String(patch.targetConvId || '').trim();
+  if (patch.targetConvTitle !== undefined) item.targetConvTitle = clampText(patch.targetConvTitle, 120);
+  if (patch.targetCliType !== undefined && isValidCliType(patch.targetCliType)) {
+    item.targetCliType = normalizeCliType(patch.targetCliType);
+  }
+  if (patch.spawnedWorker !== undefined) item.spawnedWorker = Boolean(patch.spawnedWorker);
+  if (patch.status !== undefined && DISPATCH_STATUSES.includes(patch.status)) {
+    item.status = patch.status;
+  }
+  if (patch.dispatchedAt !== undefined) item.dispatchedAt = normalizeIsoOrNull(patch.dispatchedAt);
+  if (patch.completedAt !== undefined) item.completedAt = normalizeIsoOrNull(patch.completedAt);
+  if (patch.reportedAt !== undefined) item.reportedAt = normalizeIsoOrNull(patch.reportedAt);
+  if (patch.summarySnippet !== undefined) item.summarySnippet = clampText(patch.summarySnippet, 320);
+  if (patch.error !== undefined) item.error = clampText(patch.error, 600);
+  if (patch.resultFile !== undefined) item.resultFile = String(patch.resultFile || '');
+  if (patch.transcriptFile !== undefined) item.transcriptFile = String(patch.transcriptFile || '');
+  if (patch.awaitingHuman !== undefined) item.awaitingHuman = Boolean(patch.awaitingHuman);
+  if (patch.retryCount !== undefined) {
+    const count = Number(patch.retryCount);
+    if (Number.isFinite(count) && count >= 0) item.retryCount = Math.floor(count);
+  }
+  saveSoon();
+  return item;
+}
+
+function clearFinishedDispatches() {
+  const current = get();
+  const list = Array.isArray(current.dispatches) ? current.dispatches : [];
+  current.dispatches = list.filter(
+    (item) => item && (ACTIVE_DISPATCH_STATUSES.has(item.status) || item.status === 'awaiting_human')
+  );
+  saveSoon();
+  return current.dispatches;
+}
+
 module.exports = {
   MAX_TIMELINE_RUNS,
   MASTER_CONV_ID,
@@ -1455,6 +1626,13 @@ module.exports = {
   addTimelineRun,
   updateTimelineRun,
   removeTimelineRunsForConv,
+  MAX_DISPATCHES,
+  DISPATCH_STATUSES,
+  listDispatches,
+  findDispatch,
+  addDispatch,
+  updateDispatch,
+  clearFinishedDispatches,
 };
 
 Object.defineProperties(module.exports, {

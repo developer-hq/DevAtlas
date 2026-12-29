@@ -78,6 +78,7 @@ export default function Canvas({
   onDeleteEdge,
   onUpdateEdge,
   flowState,
+  masterDispatches,
   onNotify,
   onCreateFlowLink,
   onActivateFlow,
@@ -207,6 +208,19 @@ export default function Canvas({
     });
   }, [onSelectNode]);
 
+  const activeDispatchCountByNode = useMemo(() => {
+    const map = new Map();
+    const list = Array.isArray(masterDispatches) ? masterDispatches : state?.dispatches || [];
+    for (const item of list) {
+      if (!item || !item.targetNodeId) continue;
+      if (!['waiting_deps', 'queued', 'starting', 'running', 'awaiting_human'].includes(item.status)) {
+        continue;
+      }
+      map.set(item.targetNodeId, (map.get(item.targetNodeId) || 0) + 1);
+    }
+    return map;
+  }, [masterDispatches, state?.dispatches]);
+
   const buildNode = useCallback(
     (node) => ({
       id: node.id,
@@ -231,10 +245,11 @@ export default function Canvas({
         skillCatalog,
         onConvContextMenu: openConvMenu,
         connectedConvIds,
+        masterDispatchCount: activeDispatchCountByNode.get(node.id) || 0,
       },
       draggable: true,
     }),
-    [activeConvId, clis, connectedConvIds, onAddConversation, onDeleteConversation, onDeleteNode, onDuplicateNode, onOpenConv, onOpenSkillPicker, onOpenWorkdoc, onRemoveNodeSkill, onSelectCli, onSelectNode, openConvMenu, selectedCli, selectedNodeId, skillCatalog]
+    [activeConvId, activeDispatchCountByNode, clis, connectedConvIds, onAddConversation, onDeleteConversation, onDeleteNode, onDuplicateNode, onOpenConv, onOpenSkillPicker, onOpenWorkdoc, onRemoveNodeSkill, onSelectCli, onSelectNode, openConvMenu, selectedCli, selectedNodeId, skillCatalog]
   );
 
   useEffect(() => {

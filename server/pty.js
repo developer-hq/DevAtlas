@@ -294,6 +294,10 @@ function createManager({
       spec.env.DEVATLAS_MASTER_CHAT = '1';
       spec.env.DEVATLAS_MASTER_APPROVAL =
         conv.requireApproval !== false ? 'required' : 'auto';
+      spec.env.DEVATLAS_MASTER_AUTO_DISPATCH =
+        conv.autoDispatch !== false ? '1' : '0';
+      spec.env.DEVATLAS_MASTER_AUTO_REPORT =
+        conv.autoReport !== false ? '1' : '0';
     }
 
     const cols = Math.max(20, Math.min(400, Number(options.cols) || 108));

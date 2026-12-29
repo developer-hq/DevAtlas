@@ -83,6 +83,7 @@ export default function Inspector({
   onResizeWidth,
   masterChat,
   masterApprovals,
+  masterDispatches,
   masterBusy,
   masterEpoch,
   onStartMaster,
@@ -93,6 +94,9 @@ export default function Inspector({
   onApproveMaster,
   onRejectMaster,
   onClearMasterApprovals,
+  onCancelMasterDispatch,
+  onRetryMasterDispatch,
+  onClearMasterDispatches,
   onNotify,
 }) {
   const { t, isEn, lang } = useI18n();
@@ -146,6 +150,11 @@ export default function Inspector({
   const masterMeta = statusMeta(masterInfo?.status || 'idle', lang);
   const pendingMasterCount = (Array.isArray(masterApprovals) ? masterApprovals : []).filter(
     (item) => item && item.status === 'pending'
+  ).length;
+  const activeDispatchCount = (Array.isArray(masterDispatches) ? masterDispatches : []).filter(
+    (item) =>
+      item &&
+      ['waiting_deps', 'queued', 'starting', 'running', 'awaiting_human'].includes(item.status)
   ).length;
 
   // Drag the left edge to resize the sidebar (340px – 760px, persisted by App).
@@ -206,6 +215,11 @@ export default function Inspector({
           {pendingMasterCount > 0 && (
             <span className="inspector-tab-badge">{pendingMasterCount}</span>
           )}
+          {pendingMasterCount === 0 && activeDispatchCount > 0 && (
+            <span className="inspector-tab-badge inspector-tab-badge--dispatch">
+              {activeDispatchCount}
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -226,6 +240,7 @@ export default function Inspector({
           state={state}
           masterChat={masterInfo}
           approvals={masterApprovals}
+          dispatches={masterDispatches}
           clis={clis}
           busy={masterBusy}
           epoch={masterEpoch}
@@ -235,9 +250,15 @@ export default function Inspector({
           onReset={onResetMaster}
           onChangeCli={(cliType) => onUpdateMaster?.({ cliType })}
           onToggleApproval={(next) => onUpdateMaster?.({ requireApproval: next })}
+          onToggleAutoDispatch={(next) => onUpdateMaster?.({ autoDispatch: next })}
+          onToggleAutoReport={(next) => onUpdateMaster?.({ autoReport: next })}
           onApproveAction={onApproveMaster}
           onRejectAction={onRejectMaster}
           onClearApprovals={onClearMasterApprovals}
+          onCancelDispatch={onCancelMasterDispatch}
+          onRetryDispatch={onRetryMasterDispatch}
+          onClearDispatches={onClearMasterDispatches}
+          onOpenConv={onOpenConv}
           onNotify={onNotify}
         />
       </div>

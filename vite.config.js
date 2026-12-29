@@ -11,5 +11,15 @@ export default defineConfig({
     outDir: 'dist',
     emptyOutDir: true,
     sourcemap: false,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (id.includes('node_modules/@xyflow')) return 'xyflow';
+          if (id.includes('node_modules/@xterm')) return 'xterm';
+          if (id.includes('node_modules/react')) return 'react-vendor';
+          return undefined;
+        },
+      },
+    },
   },
 });

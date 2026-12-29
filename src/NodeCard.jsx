@@ -181,6 +181,11 @@ export default function NodeCard({ data }) {
 
       <div className="node-meta">
         <span className="node-subtitle">{node.subtitle || t('node.subtitleFallback')}</span>
+        {data.masterDispatchCount > 0 && (
+          <span className="node-dispatch-badge" title={t('master.dispatchBoardTitle')}>
+            ⚡ {t('node.masterDispatching', { count: data.masterDispatchCount })}
+          </span>
+        )}
         {waitingCount > 0 && (
           <span className="node-alert">● {t('node.waitingCount', { count: waitingCount })}</span>
         )}

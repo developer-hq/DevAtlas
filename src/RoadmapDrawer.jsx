@@ -188,6 +188,9 @@ function triggerLabel(run, compact = false, lang = 'zh') {
       ? translate(lang, 'roadmap.a2aFrom', { from })
       : translate(lang, 'roadmap.a2aBadge');
   }
+  if (trigger === 'master') {
+    return translate(lang, 'roadmap.masterBadge');
+  }
   if (trigger === 'human' || trigger === 'prompt' || trigger === 'user' || trigger === 'manual') {
     return translate(lang, 'roadmap.humanPrompt');
   }

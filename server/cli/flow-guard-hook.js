@@ -52,9 +52,15 @@ function wantsEnglish() {
 const SELF_TRIGGER_RE =
   /\/api\/flow|\/api\/conv-links|\/api\/conversations\/[^/\s"'`]+\/input|devatlas.*flow/i;
 
-// 全局主 Chat 的合法出口：master-ctl 与 /api/master/ 由人类审批门禁保护，
-// 不属于「自我递归触发」，即使 DEVATLAS_MASTER_CHAT=1 也应放行。
+// 全局主 Chat 的合法出口：master-ctl 与 /api/master/ 仅允许主控使用，
+// 普通分控 Worker 禁止调用以维持 Router-Worker 隔离（防止子 Agent 反向劫持主控）。
 const MASTER_CTL_RE = /master-ctl(?:\.js)?|\/api\/master(?:\/|["'`\s]|$)/i;
+
+const WORKER_MASTER_DENY_REASON_ZH =
+  'DevAtlas SuperAgent 隔离护栏：分控 Worker 禁止调用主控 master-ctl / /api/master 接口。请专注完成当前任务，完成后系统会自动向主控汇报结果。';
+
+const WORKER_MASTER_DENY_REASON_EN =
+  'DevAtlas SuperAgent isolation guard: Worker agents must not call master-ctl or /api/master APIs. Focus on your assigned task; DevAtlas automatically reports your completion back to the Master Router.';
 
 function parseFlags(argv) {
   const flags = {};
@@ -190,10 +196,13 @@ async function main() {
   const normalizedToolName = toolName.trim().toLowerCase();
   if (SHELL_TOOL_NAMES.has(normalizedToolName)) {
     const command = typeof toolInput.command === 'string' ? toolInput.command : '';
-    // 全局主 Chat 允许调用 master-ctl / /api/master/：这些入口由 Human Approval
-    // Gate 统一把关；流控 / 终端输入等自我触发接口仍保持拦截。
+    // 全局主 Chat 允许调用 master-ctl / /api/master/；分控 Worker 严禁反向调用主控接口。
     const isMasterChat = process.env.DEVATLAS_MASTER_CHAT === '1';
-    const masterAllowed = isMasterChat && command && MASTER_CTL_RE.test(command);
+    const hitsMaster = command && MASTER_CTL_RE.test(command);
+    if (!isMasterChat && hitsMaster) {
+      deny(wantsEnglish() ? WORKER_MASTER_DENY_REASON_EN : WORKER_MASTER_DENY_REASON_ZH);
+    }
+    const masterAllowed = isMasterChat && hitsMaster;
     if (command && !masterAllowed && SELF_TRIGGER_RE.test(command)) {
       deny(wantsEnglish() ? SELF_TRIGGER_DENY_REASON_EN : SELF_TRIGGER_DENY_REASON_ZH);
     }

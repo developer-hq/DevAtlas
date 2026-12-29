@@ -20,6 +20,7 @@ const { createNotificationManager } = require('./notifications');
 const { createHandoffManager } = require('./handoff');
 const { createFlowController } = require('./flow');
 const { createTimelineTracker, makeTimelineSnippet } = require('./timeline');
+const { createDispatcher } = require('./dispatcher');
 const { createMasterController } = require('./master');
 const naming = require('./naming');
 const summary = require('./summary');
@@ -212,6 +213,7 @@ async function startServer(options = {}) {
   let notifications = null;
   let flow = null;
   let timeline = null;
+  let dispatcher = null;
   let master = null;
   const cliInstaller = createCliInstaller({ registry, store, broadcast });
   const pty = createManager({
@@ -222,10 +224,14 @@ async function startServer(options = {}) {
       flow?.onUserPrompt(convId, line);
       timeline?.beginRun({ convId, trigger: 'user', prompt: line });
     },
-    onExit: (convId, exitCode) => timeline?.onPtyExit(convId, exitCode),
+    onExit: (convId, exitCode) => {
+      timeline?.onPtyExit(convId, exitCode);
+      dispatcher?.onPtyExit(convId, exitCode);
+    },
     onIdle: (convId) => {
       naming.start(convId);
       handoff?.onConvIdle(convId);
+      dispatcher?.onConvIdle(convId);
     },
     onStart: (convId, meta) => {
       handoff
@@ -241,6 +247,7 @@ async function startServer(options = {}) {
     onReset: (convId) => {
       handoff?.onSessionReset(convId);
       flow?.onSessionReset(convId);
+      dispatcher?.onConvReset(convId);
     },
     onAgentIdle: (convId) => notifications?.handleAgentIdle(convId),
   });
@@ -251,6 +258,7 @@ async function startServer(options = {}) {
     broadcast,
     onTurnComplete: (payload) => {
       flow?.onConvTurnComplete(payload?.convId, payload);
+      dispatcher?.onConvTurnComplete(payload?.convId, payload);
       timeline?.finishRun(payload?.convId, {
         status: 'done',
         prompt: payload?.lastUserPrompt,
@@ -283,7 +291,18 @@ async function startServer(options = {}) {
   });
   timeline = createTimelineTracker({ store, pty, registry, broadcast });
   timeline.backfillExisting();
-  master = createMasterController({ store, workdoc, flow, broadcast });
+  dispatcher = createDispatcher({
+    store,
+    pty,
+    registry,
+    flow,
+    handoff,
+    workdoc,
+    notifications,
+    timeline,
+    broadcast,
+  });
+  master = createMasterController({ store, workdoc, flow, dispatcher, broadcast });
   naming.init({ broadcast });
 
   // 每个任务组的文档初始化任务去重
@@ -479,6 +498,7 @@ async function startServer(options = {}) {
 
     handoff?.reset?.();
     flow?.reset?.();
+    dispatcher?.reset?.();
     master?.resetAll?.('workspace_switched');
     notifications?.clear?.();
     timeline?.reset?.();
@@ -531,6 +551,7 @@ async function startServer(options = {}) {
     broadcast({ type: 'cli-notifications', list: notifications.list() });
     broadcast({ type: 'flow-state', flowState: flow.getFlowSnapshot() });
     broadcast({ type: 'handoff-locks', locks: handoff.getLockedState() });
+    broadcast({ type: 'master-dispatches', dispatches: dispatcher.listDispatches() });
 
     log(`已切换工作区：${activeWorkspace?.name || nextWorkspace.name} (${nextWorkspace.root})`);
 
@@ -1055,6 +1076,7 @@ async function startServer(options = {}) {
       pty.remove(conv.id);
       notifications.dismissForConv(conv.id);
       flow?.onConvDeleted(conv.id);
+      dispatcher?.onConvDeleted(conv.id);
     }
     workdoc.removeGlobalIndex(removed.node.id).catch((error) => console.error('[workdoc] global index remove failed:', error.message));
     broadcast({ type: 'state', state: store.get() });
@@ -1239,6 +1261,7 @@ async function startServer(options = {}) {
       pty.remove(convId);
       notifications.dismissForConv(convId);
       flow?.onConvDeleted(convId);
+      dispatcher?.onConvDeleted(convId);
     }
     broadcast({ type: 'state', state: store.get() });
     res.json({ ok: true, removedIds });
@@ -1648,12 +1671,13 @@ async function startServer(options = {}) {
     res.json({ ok: true, ...result, flowState: flow.getFlowSnapshot() });
   });
 
-  // ---------------- 全局主 Chat（Global Master Chat） ----------------
+  // ---------------- 全局主 Chat（Global Master Chat / SuperAgent Router） ----------------
   app.get('/api/master', (req, res) => {
     res.json({
       ok: true,
       masterChat: store.getMasterChat(),
       approvals: master.listApprovals(),
+      dispatches: dispatcher.listDispatches(),
     });
   });
 
@@ -1667,6 +1691,12 @@ async function startServer(options = {}) {
     }
     if (req.body?.requireApproval !== undefined) {
       patch.requireApproval = req.body.requireApproval !== false;
+    }
+    if (req.body?.autoDispatch !== undefined) {
+      patch.autoDispatch = req.body.autoDispatch !== false;
+    }
+    if (req.body?.autoReport !== undefined) {
+      patch.autoReport = req.body.autoReport !== false;
     }
     if (req.body?.title !== undefined) {
       const title = asString(req.body.title, 80).trim();
@@ -1683,6 +1713,42 @@ async function startServer(options = {}) {
 
   app.get('/api/master/overview', (req, res) => {
     res.json({ ok: true, overview: master.getOverview() });
+  });
+
+  // SuperAgent 分控派发查询与管理（Spill-to-Storage / Chain of Recall）
+  app.get('/api/master/dispatches', (req, res) => {
+    const status = asString(req.query?.status, 32).trim() || 'all';
+    const summary = dispatcher.getSummary({ status });
+    res.json({ ok: true, ...summary });
+  });
+
+  app.post('/api/master/dispatches/clear', (req, res) => {
+    const dispatches = dispatcher.clearFinished();
+    res.json({ ok: true, dispatches });
+  });
+
+  app.get('/api/master/dispatches/:id', (req, res) => {
+    const detail = dispatcher.getDispatchDetail(req.params.id);
+    if (!detail) return res.status(404).json({ ok: false, error: '派发任务不存在' });
+    res.json({ ok: true, dispatch: detail });
+  });
+
+  app.post('/api/master/dispatches/:id/cancel', (req, res) => {
+    const result = dispatcher.cancelDispatch(req.params.id, asString(req.body?.reason, 300));
+    if (!result.ok) return res.status(result.status || 409).json(result);
+    res.json(result);
+  });
+
+  app.post('/api/master/dispatches/:id/retry', (req, res) => {
+    const result = dispatcher.retryDispatch(req.params.id);
+    if (!result.ok) return res.status(result.status || 409).json(result);
+    res.json(result);
+  });
+
+  app.get('/api/master/workers/:convId/output', (req, res) => {
+    const output = dispatcher.getWorkerOutput(req.params.convId);
+    if (!output) return res.status(404).json({ ok: false, error: '分控对话不存在' });
+    res.json({ ok: true, worker: output });
   });
 
   app.post('/api/master/actions', async (req, res) => {
@@ -1736,7 +1802,7 @@ async function startServer(options = {}) {
     const status = ['running', 'done', 'stopped', 'exited'].includes(req.body?.status)
       ? req.body.status
       : 'done';
-    const trigger = ['user', 'a2a', 'session'].includes(req.body?.trigger)
+    const trigger = ['user', 'a2a', 'master', 'session'].includes(req.body?.trigger)
       ? req.body.trigger
       : 'user';
     const prompt = asString(req.body?.prompt, 2000);
@@ -1930,11 +1996,12 @@ async function startServer(options = {}) {
     } catch (error) {
       console.error('[timeline] initial push failed:', error.message);
     }
-    // 恢复主 Chat 的待审批卡片，避免刷新后审批状态丢失。
+    // 恢复主 Chat 的待审批卡片与 SuperAgent 派发队列，避免刷新后丢失。
     try {
       ws.send(JSON.stringify({ type: 'master-approvals', approvals: master.listApprovals() }));
+      ws.send(JSON.stringify({ type: 'master-dispatches', dispatches: dispatcher.listDispatches() }));
     } catch (error) {
-      console.error('[master] initial approvals push failed:', error.message);
+      console.error('[master] initial approvals/dispatches push failed:', error.message);
     }
     // 同步进行中的 AI CLI 安装任务（刷新 / 重连后仍能看到实时进度）。
     try {
@@ -2117,6 +2184,7 @@ async function startServer(options = {}) {
     clearInterval(heartbeat);
     handoff?.stop();
     flow?.stop();
+    dispatcher?.stop();
     pty.shutdown();
     store.flushSave();
     workspaces.clearDaemonInfo(process.pid);

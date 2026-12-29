@@ -227,8 +227,9 @@ export default function App() {
   // 右侧栏：主 Chat / 详情 双标签 + 可拖拽宽度（localStorage 持久化）。
   const [rightTab, setRightTab] = useState(readInspectorTab);
   const [inspectorWidth, setInspectorWidth] = useState(readInspectorWidth);
-  // 全局主 Chat：人类审批队列与启停忙碌状态。
+  // 全局主 Chat：人类审批队列、SuperAgent 分控派发队列与启停忙碌状态。
   const [masterApprovals, setMasterApprovals] = useState([]);
+  const [masterDispatches, setMasterDispatches] = useState([]);
   const [masterBusy, setMasterBusy] = useState(false);
   const [masterEpoch, setMasterEpoch] = useState(0);
   const [todoOpen, setTodoOpen] = useState(() => {
@@ -334,8 +335,18 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [next, info, cliInfo, notifInfo, flowInfo, timelineInfo, skillsInfo, wsInfo, masterInfo] =
-        await Promise.all([
+      const [
+        next,
+        info,
+        cliInfo,
+        notifInfo,
+        flowInfo,
+        timelineInfo,
+        skillsInfo,
+        wsInfo,
+        masterInfo,
+        dispatchInfo,
+      ] = await Promise.all([
           api.getState(),
           api.getClaude(),
           // CLI 探测端点可能尚未上线，不应阻塞主状态加载。
@@ -352,6 +363,8 @@ export default function App() {
           api.listWorkspaces().catch(() => null),
           // 全局主 Chat 的人类审批队列（后端未上线时按空列表处理）。
           api.getMasterApprovals().catch(() => null),
+          // SuperAgent 主控 -> 分控自动派发任务列表。
+          api.getMasterDispatches().catch(() => null),
         ]);
       setState(next);
       setClaude(info);
@@ -359,6 +372,11 @@ export default function App() {
         setMasterApprovals(masterInfo.approvals);
       } else if (Array.isArray(masterInfo)) {
         setMasterApprovals(masterInfo);
+      }
+      if (dispatchInfo && Array.isArray(dispatchInfo.dispatches)) {
+        setMasterDispatches(dispatchInfo.dispatches);
+      } else if (Array.isArray(next?.dispatches)) {
+        setMasterDispatches(next.dispatches);
       }
       if (skillsInfo && skillsInfo.ok) setSkillCatalog(skillsInfo);
       if (wsInfo && Array.isArray(wsInfo.workspaces)) setWorkspaceData(wsInfo);
@@ -712,6 +730,7 @@ export default function App() {
         if (message.type === 'state' && message.state) {
           setState(message.state);
           if (Array.isArray(message.state.timelineRuns)) setTimelineRuns(message.state.timelineRuns);
+          if (Array.isArray(message.state.dispatches)) setMasterDispatches(message.state.dispatches);
         }
         if (message.type === 'workspace-switched') {
           applyWorkspaceSwitchRef.current({
@@ -757,6 +776,9 @@ export default function App() {
         }
         if (message.type === 'master-approvals' && Array.isArray(message.approvals)) {
           setMasterApprovals(message.approvals);
+        }
+        if (message.type === 'master-dispatches' && Array.isArray(message.dispatches)) {
+          setMasterDispatches(message.dispatches);
         }
         if (message.type === 'notice') notify(message.message, message.level === 'info' ? 'info' : 'error');
         if (message.type === 'conv-handoff' && message.convId) {
@@ -1071,6 +1093,20 @@ export default function App() {
               : tGlobal('master.approvalOffToast'),
             'ok'
           );
+        } else if (patch?.autoDispatch !== undefined) {
+          notify(
+            patch.autoDispatch
+              ? tGlobal('master.autoDispatchOnToast')
+              : tGlobal('master.autoDispatchOffToast'),
+            'ok'
+          );
+        } else if (patch?.autoReport !== undefined) {
+          notify(
+            patch.autoReport
+              ? tGlobal('master.autoReportOnToast')
+              : tGlobal('master.autoReportOffToast'),
+            'ok'
+          );
         } else if (patch?.cliType) {
           notify(tGlobal('master.cliUpdatedToast'), 'ok');
         }
@@ -1133,6 +1169,50 @@ export default function App() {
       const result = await api.clearMasterApprovals();
       if (Array.isArray(result?.approvals)) setMasterApprovals(result.approvals);
       notify(tGlobal('master.clearedToast'), 'ok');
+    } catch (error) {
+      notify(error.message);
+    }
+  }, [notify]);
+
+  const cancelMasterDispatch = useCallback(
+    async (id) => {
+      try {
+        const result = await api.cancelMasterDispatch(id);
+        if (result?.dispatch) {
+          setMasterDispatches((previous) =>
+            previous.map((item) => (item && item.id === id ? { ...item, ...result.dispatch } : item))
+          );
+        }
+        notify(tGlobal('master.dispatchCancelledToast'), 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const retryMasterDispatch = useCallback(
+    async (id) => {
+      try {
+        const result = await api.retryMasterDispatch(id);
+        if (result?.dispatch) {
+          setMasterDispatches((previous) =>
+            previous.map((item) => (item && item.id === id ? { ...item, ...result.dispatch } : item))
+          );
+        }
+        notify(tGlobal('master.dispatchRetriedToast'), 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const clearMasterDispatches = useCallback(async () => {
+    try {
+      const result = await api.clearMasterDispatches();
+      if (Array.isArray(result?.dispatches)) setMasterDispatches(result.dispatches);
+      notify(tGlobal('master.dispatchClearedToast'), 'ok');
     } catch (error) {
       notify(error.message);
     }
@@ -2420,6 +2500,7 @@ export default function App() {
               onDeleteEdge={deleteEdge}
               onUpdateEdge={updateEdge}
               flowState={flowState}
+              masterDispatches={masterDispatches}
               onNotify={notify}
               onCreateFlowLink={createFlowLink}
               onActivateFlow={activateFlowLink}
@@ -2491,6 +2572,7 @@ export default function App() {
             onResizeWidth={resizeInspector}
             masterChat={state.masterChat}
             masterApprovals={masterApprovals}
+            masterDispatches={masterDispatches}
             masterBusy={masterBusy}
             masterEpoch={masterEpoch}
             onStartMaster={startMaster}
@@ -2501,6 +2583,9 @@ export default function App() {
             onApproveMaster={approveMaster}
             onRejectMaster={rejectMaster}
             onClearMasterApprovals={clearMasterApprovals}
+            onCancelMasterDispatch={cancelMasterDispatch}
+            onRetryMasterDispatch={retryMasterDispatch}
+            onClearMasterDispatches={clearMasterDispatches}
             onNotify={notify}
           />
         )}
