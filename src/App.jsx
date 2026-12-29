@@ -728,7 +728,14 @@ export default function App() {
           return;
         }
         if (message.type === 'state' && message.state) {
-          setState(message.state);
+          setState((previous) => {
+            if (!previous) return message.state;
+            const sameNodes =
+              Array.isArray(previous.nodes) &&
+              Array.isArray(message.state.nodes) &&
+              JSON.stringify(previous.nodes) === JSON.stringify(message.state.nodes);
+            return sameNodes ? { ...message.state, nodes: previous.nodes } : message.state;
+          });
           if (Array.isArray(message.state.timelineRuns)) setTimelineRuns(message.state.timelineRuns);
           if (Array.isArray(message.state.dispatches)) setMasterDispatches(message.state.dispatches);
         }
@@ -1962,6 +1969,12 @@ export default function App() {
     [fetchWorkdoc]
   );
 
+  // 传给 <Canvas> 的稳定回调：避免 App 每次重渲染（如主 Chat 状态变化、Toast 提示）
+  // 都生成新函数引用，进而穿透到 Canvas.buildNode 触发整张画布 setNodes 重建。
+  const openTaskWorkdoc = useCallback((nodeId) => openWorkdoc(nodeId, 'task'), [openWorkdoc]);
+  const openGlobalWorkdoc = useCallback(() => openWorkdoc(null, 'global'), [openWorkdoc]);
+  const openGroupAI = useCallback(() => openAI('group'), [openAI]);
+
   const reloadWorkdoc = useCallback(async () => {
     try {
       await fetchWorkdoc(docMode, docNodeId);
@@ -2518,9 +2531,9 @@ export default function App() {
               onDeactivateFlow={deactivateFlowLink}
               onUpdateFlowLink={updateFlowLink}
               onDeleteFlowLink={deleteFlowLink}
-              onOpenWorkdoc={(nodeId) => openWorkdoc(nodeId, 'task')}
-              onOpenGlobalWorkdoc={() => openWorkdoc(null, 'global')}
-              onAIGenerate={() => openAI('group')}
+              onOpenWorkdoc={openTaskWorkdoc}
+              onOpenGlobalWorkdoc={openGlobalWorkdoc}
+              onAIGenerate={openGroupAI}
               skillCatalog={skillCatalog}
               onOpenSkillPicker={openSkillPicker}
               onRemoveNodeSkill={removeNodeSkill}
