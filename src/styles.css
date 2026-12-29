@@ -6814,6 +6814,45 @@ body.is-resizing-inspector {
   margin-top: 6px;
 }
 
+/* Terminal Ctrl+Click link hover tooltip & modifier cursor */
+.terminal-stage.is-link-mod .xterm-screen {
+  cursor: pointer;
+}
+
+.terminal-link-tooltip {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  max-width: min(360px, calc(100% - 16px));
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid rgba(98, 198, 201, 0.45);
+  background: rgba(9, 13, 20, 0.96);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  line-height: 1.3;
+  transform: translateX(-10%);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.terminal-link-tooltip strong {
+  flex: 0 0 auto;
+  color: #8fe0e3;
+  font-weight: 600;
+}
+
+.terminal-link-tooltip span {
+  min-width: 0;
+  color: #c7d4e6;
+  font-family: var(--font-mono);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .master-approval-pill-count {
   min-width: 15px;
   height: 15px;

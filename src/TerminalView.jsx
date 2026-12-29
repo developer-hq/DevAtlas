@@ -42,6 +42,121 @@ const IMAGE_MIME_RE = /^image\//i;
 const IMAGE_BATCH_GAP_MS = 120;
 const ACCEPTED_IMAGE_TYPES = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/*';
 
+// 终端内可 Ctrl+Click（macOS 为 ⌘+Click）直接用系统默认方式打开的链接与文件路径：
+// 1. http(s):// / file:// URL
+// 2. Windows 绝对路径（含盘符、中文路径、:line:col）
+// 3. POSIX 绝对路径 / ~/ 路径
+// 4. 相对文件路径（支持中文名如 lessons/G1U1L1/05_delivery/G1U1L1_人工智能到底是什么_16K.pdf）
+// 5. 带常见扩展名的独立文件名（如 master.css / build_lesson_html.py）
+const STANDALONE_EXT =
+  'pdf|html?|md|txt|json|ya?ml|css|scss|less|jsx?|tsx?|mjs|cjs|py|sh|ps1|cmd|bat|svg|png|jpe?g|webp|gif|bmp|mp4|mp3|wav|docx?|xlsx?|pptx?|csv|sql|xml|toml|ini|log';
+const PATH_SEG_CHAR = '[A-Za-z0-9_.\\-+@\\u4e00-\\u9fff\\u3400-\\u4dbf]';
+const LINE_SUFFIX = '(?::\\d+(?::\\d+)?|#L?\\d+(?:[-–]L?\\d+)?)?';
+const TERMINAL_LINK_RE = new RegExp(
+  [
+    // 1. URL (http / https / file)
+    `(?:https?|file):\\/\\/[^\\s"'<>\\\`()\\[\\]{}，。；：！？（）【】「」]+`,
+    // 2. Windows 绝对路径 C:\... 或 C:/...
+    `[A-Za-z]:[\\\\/][^\\s"'<>\\\`|*?\\u0000-\\u001f，。；！？（）【】「」]+`,
+    // 3. ~/ 或常见 POSIX 绝对路径
+    `(?:~\\/|\\/(?:Users|home|tmp|var|opt|etc|mnt|Volumes|Applications|Library)\\/)[^\\s"'<>\\\`|*?\\u0000-\\u001f，。；！？（）【】「」]+`,
+    // 4. 带目录分隔符的相对路径（至少含一级目录 + 扩展名）
+    `(?:\\.{1,2}[\\\\/]|${PATH_SEG_CHAR}+[\\\\/])(?:${PATH_SEG_CHAR}+[\\\\/])*${PATH_SEG_CHAR}+\\.[A-Za-z0-9]{1,10}${LINE_SUFFIX}`,
+    // 5. 独立文件名（限定常见文档/媒体/代码扩展名，避免误匹配版本号如 v1.2.3）
+    `(?<![A-Za-z0-9_./\\\\:-])${PATH_SEG_CHAR}+\\.(?:${STANDALONE_EXT})(?![A-Za-z0-9_])${LINE_SUFFIX}`,
+  ].join('|'),
+  'gi',
+);
+
+function isOpenLinkModifier(event) {
+  if (!event) return false;
+  return IS_MAC ? Boolean(event.metaKey) : Boolean(event.ctrlKey || event.metaKey);
+}
+
+function trimLinkPunctuation(raw) {
+  let text = String(raw || '');
+  while (text.length > 1 && /[.,;:!?。，；：！？）】\]}>'"]$/.test(text)) {
+    const last = text[text.length - 1];
+    // 保留成对括号（例如 URL 里的 wiki_(foo)）
+    if (last === ')' && (text.match(/\(/g) || []).length >= (text.match(/\)/g) || []).length) break;
+    if (last === ']' && (text.match(/\[/g) || []).length >= (text.match(/\]/g) || []).length) break;
+    text = text.slice(0, -1);
+  }
+  return text;
+}
+
+/**
+ * 把 xterm 软换行（isWrapped）的多行拼成一条逻辑行，并精确映射每个字符的 1-based 单元格坐标，
+ * 完美兼容中文双宽字符与窄右侧栏主 Chat 换行长路径。
+ */
+function readWrappedLogicalLine(buffer, lineNumber1Based) {
+  const targetIdx = lineNumber1Based - 1;
+  if (!buffer || targetIdx < 0 || targetIdx >= buffer.length) return null;
+
+  let startIdx = targetIdx;
+  let back = 0;
+  while (startIdx > 0 && back < 5 && buffer.getLine(startIdx)?.isWrapped) {
+    startIdx -= 1;
+    back += 1;
+  }
+
+  let endIdx = targetIdx;
+  let forward = 0;
+  while (endIdx + 1 < buffer.length && forward < 6 && buffer.getLine(endIdx + 1)?.isWrapped) {
+    endIdx += 1;
+    forward += 1;
+  }
+
+  let text = '';
+  const charMap = [];
+  const reusableCell = buffer.getNullCell();
+
+  for (let rowIdx = startIdx; rowIdx <= endIdx; rowIdx += 1) {
+    const line = buffer.getLine(rowIdx);
+    if (!line) continue;
+    const row1 = rowIdx + 1;
+    const isLastRow = rowIdx === endIdx;
+    // 末行截去尾部填充空白；中间行保留完整宽度避免软换行衔接错位。
+    let colLimit = line.length;
+    if (isLastRow) {
+      while (colLimit > 0) {
+        const cell = line.getCell(colLimit - 1, reusableCell);
+        const chars = cell?.getChars() || '';
+        const width = cell?.getWidth() ?? 1;
+        if (width === 0 || (chars && chars !== ' ')) break;
+        colLimit -= 1;
+      }
+    }
+    for (let col = 0; col < colLimit; col += 1) {
+      const cell = line.getCell(col, reusableCell);
+      if (!cell) continue;
+      const width = cell.getWidth();
+      if (width === 0) continue; // 跳过宽字符（中文等）的第二占位格
+      const ch = cell.getChars() || ' ';
+      const startCol1 = col + 1;
+      const endCol1 = col + Math.max(1, width);
+      for (let k = 0; k < ch.length; k += 1) {
+        charMap.push({ y: row1, x: startCol1, endX: endCol1 });
+      }
+      text += ch;
+    }
+  }
+  return { text, charMap, startRow: startIdx + 1, endRow: endIdx + 1 };
+}
+
+function formatLinkPreview(target, max = 72) {
+  let clean = String(target || '').trim();
+  if (/^file:\/\//i.test(clean)) {
+    try {
+      clean = decodeURIComponent(clean.replace(/^file:\/\/\//i, ''));
+    } catch {
+      clean = clean.replace(/^file:\/\/\//i, '');
+    }
+  }
+  if (clean.length <= max) return clean;
+  return `${clean.slice(0, Math.floor(max * 0.45))}…${clean.slice(-Math.floor(max * 0.48))}`;
+}
+
 function isImageFile(file) {
   if (!file) return false;
   if (IMAGE_MIME_RE.test(file.type || '')) return true;
@@ -129,6 +244,9 @@ const TerminalView = React.forwardRef(function TerminalView(
   const [uploading, setUploading] = useState(false);
   const [statusText, setStatusText] = useState('');
   const [dragOver, setDragOver] = useState(false);
+  const [linkTooltip, setLinkTooltip] = useState(null);
+  const [linkModHeld, setLinkModHeld] = useState(false);
+  const stageRef = useRef(null);
 
   const allowImages = cliType !== 'shell';
   const canInsertImages = allowImages && live && !disabled;
@@ -361,6 +479,36 @@ const TerminalView = React.forwardRef(function TerminalView(
     const host = hostRef.current;
     if (!host) return undefined;
 
+    const showLinkTooltip = (event, target) => {
+      const stage = stageRef.current;
+      if (!stage || !target) return;
+      const rect = stage.getBoundingClientRect();
+      const rawX = (event?.clientX ?? rect.left + 16) - rect.left;
+      const rawY = (event?.clientY ?? rect.top + 16) - rect.top;
+      const x = Math.max(8, Math.min(rect.width - 12, rawX));
+      const y = Math.max(8, rawY - 34);
+      setLinkTooltip({ x, y, target: formatLinkPreview(target) });
+    };
+
+    const hideLinkTooltip = () => setLinkTooltip(null);
+
+    const openTerminalLink = (target) => {
+      const value = String(target || '').trim();
+      if (!value) return;
+      api
+        .openLink(value, convIdRef.current)
+        .then((res) => {
+          const label = res?.name || formatLinkPreview(value, 48);
+          onNotifyRef.current?.(tRef.current('terminal.linkOpened', { target: label }), 'ok');
+        })
+        .catch((error) => {
+          onNotifyRef.current?.(
+            error?.message || tRef.current('terminal.linkOpenFailed', { target: formatLinkPreview(value, 48) }),
+            'error',
+          );
+        });
+    };
+
     const term = new Terminal({
       fontFamily: TERMINAL_FONT,
       fontSize: 13,
@@ -372,11 +520,83 @@ const TerminalView = React.forwardRef(function TerminalView(
       allowProposedApi: true,
       theme: THEME,
       macOptionIsMeta: true,
+      linkHandler: {
+        allowNonHttpProtocols: true,
+        activate(event, text) {
+          if (!isOpenLinkModifier(event)) return;
+          event.preventDefault();
+          hideLinkTooltip();
+          openTerminalLink(text);
+        },
+        hover(event, text) {
+          showLinkTooltip(event, text);
+        },
+        leave() {
+          hideLinkTooltip();
+        },
+      },
     });
     const fitAddon = new FitAddon();
     term.loadAddon(fitAddon);
     term.open(host);
     termRef.current = term;
+
+    const linkProviderDisposable = term.registerLinkProvider({
+      provideLinks(bufferLineNumber, callback) {
+        const logical = readWrappedLogicalLine(term.buffer.active, bufferLineNumber);
+        if (!logical || !logical.text) {
+          callback(undefined);
+          return;
+        }
+        const { text, charMap } = logical;
+        const links = [];
+        TERMINAL_LINK_RE.lastIndex = 0;
+        let match;
+        while ((match = TERMINAL_LINK_RE.exec(text)) !== null) {
+          const raw = match[0];
+          const cleaned = trimLinkPunctuation(raw);
+          if (!cleaned || cleaned.length < 3) continue;
+          const startIdx = match.index;
+          const endIdx = startIdx + cleaned.length - 1;
+          const startPos = charMap[startIdx];
+          const endPos = charMap[endIdx];
+          if (!startPos || !endPos) continue;
+          // 仅返回覆盖当前请求行的链接，避免多行软换行被重复注册。
+          if (bufferLineNumber < startPos.y || bufferLineNumber > endPos.y) continue;
+          links.push({
+            text: cleaned,
+            range: {
+              start: { x: startPos.x, y: startPos.y },
+              end: { x: endPos.endX, y: endPos.y },
+            },
+            activate(event, linkText) {
+              if (!isOpenLinkModifier(event)) return;
+              event.preventDefault();
+              hideLinkTooltip();
+              openTerminalLink(linkText);
+            },
+            hover(event, linkText) {
+              showLinkTooltip(event, linkText);
+            },
+            leave() {
+              hideLinkTooltip();
+            },
+          });
+        }
+        callback(links.length ? links : undefined);
+      },
+    });
+
+    const syncLinkMod = (event) => {
+      setLinkModHeld(isOpenLinkModifier(event));
+    };
+    const clearLinkMod = () => {
+      setLinkModHeld(false);
+      hideLinkTooltip();
+    };
+    window.addEventListener('keydown', syncLinkMod);
+    window.addEventListener('keyup', syncLinkMod);
+    window.addEventListener('blur', clearLinkMod);
 
     const updateScrollbar = () => {
       const buffer = term.buffer.active;
@@ -628,14 +848,20 @@ const TerminalView = React.forwardRef(function TerminalView(
       disposed = true;
       termRef.current = null;
       sendRef.current = null;
+      linkProviderDisposable.dispose();
       dataDisposable.dispose();
       scrollDisposables.forEach((item) => item.dispose());
       host.removeEventListener('paste', onPaste, true);
+      window.removeEventListener('keydown', syncLinkMod);
+      window.removeEventListener('keyup', syncLinkMod);
+      window.removeEventListener('blur', clearLinkMod);
       resizeObserver.disconnect();
       window.removeEventListener('resize', scheduleFit);
       window.clearTimeout(reconnectTimer);
       window.clearTimeout(fitTimer);
       window.clearTimeout(focusTimer);
+      setLinkTooltip(null);
+      setLinkModHeld(false);
       if (socket && socket.readyState <= WebSocket.OPEN) {
         try {
           socket.close();
@@ -786,7 +1012,8 @@ const TerminalView = React.forwardRef(function TerminalView(
 
   return (
     <div
-      className="terminal-stage"
+      ref={stageRef}
+      className={`terminal-stage${linkModHeld ? ' is-link-mod' : ''}`}
       onDragEnter={onStageDragEnter}
       onDragOver={onStageDragOver}
       onDragLeave={onStageDragLeave}
@@ -795,8 +1022,20 @@ const TerminalView = React.forwardRef(function TerminalView(
       <div
         ref={hostRef}
         className="terminal-host"
-        onMouseDown={() => termRef.current?.focus()}
+        onMouseDown={(event) => {
+          if (!isOpenLinkModifier(event)) termRef.current?.focus();
+        }}
       />
+      {linkTooltip && (
+        <div
+          className="terminal-link-tooltip"
+          style={{ left: linkTooltip.x, top: linkTooltip.y }}
+          aria-hidden="true"
+        >
+          <strong>{IS_MAC ? t('terminal.linkHintMac') : t('terminal.linkHintWin')}</strong>
+          <span>{linkTooltip.target}</span>
+        </div>
+      )}
       {scrollbar.visible && (
         <div
           ref={trackRef}

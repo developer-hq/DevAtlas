@@ -1,8 +1,10 @@
 const path = require('path');
 const fs = require('fs');
+const os = require('os');
 const http = require('http');
 const net = require('net');
 const crypto = require('crypto');
+const { fileURLToPath } = require('url');
 const { spawn } = require('child_process');
 const express = require('express');
 const { WebSocketServer } = require('ws');
@@ -67,6 +69,161 @@ function revealFolderInOs(dir) {
   spawn(cmd, [dir], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
+function openWithOsDefault(target, { isUrl = false } = {}) {
+  const value = String(target || '').trim();
+  if (!value) throw new Error('目标路径为空');
+  if (process.platform === 'win32') {
+    // PowerShell Start-Process 原生支持 Unicode（含中文文件名与空格），不会受 cmd 代码页乱码影响。
+    const escaped = value.replace(/'/g, "''");
+    spawn(
+      'powershell.exe',
+      ['-NoProfile', '-WindowStyle', 'Hidden', '-Command', `Start-Process -FilePath '${escaped}'`],
+      { detached: true, stdio: 'ignore', windowsHide: true }
+    ).unref();
+    return;
+  }
+  const cmd = process.platform === 'darwin' ? 'open' : 'xdg-open';
+  spawn(cmd, [value], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
+const SKIP_LOOKUP_DIRS = new Set([
+  'node_modules',
+  '.git',
+  '.devatlas',
+  'dist',
+  'release',
+  '.next',
+  '__pycache__',
+  '.venv',
+  'venv',
+]);
+
+function findBareFileInDir(rootDir, basename, maxDepth = 4, maxEntries = 1500) {
+  if (!rootDir || !basename) return null;
+  const targetLower = process.platform === 'win32' ? basename.toLowerCase() : basename;
+  const queue = [{ dir: rootDir, depth: 0 }];
+  let visited = 0;
+  while (queue.length && visited < maxEntries) {
+    const { dir, depth } = queue.shift();
+    let entries;
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      visited += 1;
+      if (visited > maxEntries) break;
+      const name = entry.name;
+      const matchName = process.platform === 'win32' ? name.toLowerCase() : name;
+      const full = path.join(dir, name);
+      if (matchName === targetLower) return full;
+      if (entry.isDirectory() && depth < maxDepth && !SKIP_LOOKUP_DIRS.has(name)) {
+        queue.push({ dir: full, depth: depth + 1 });
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * 解析终端里 Ctrl+Click 的链接或文件路径：
+ *  - 支持 http(s):// 外部链接
+ *  - 支持 file:// URI（含中文 percent-encoding 与 Windows 盘符）
+ *  - 支持绝对路径（Windows / POSIX / ~）与相对路径（先按会话 cwd 解析，再回退项目根目录）
+ *  - 自动剥离常见行号/列号后缀（:42、:42:10、#L42-L50）与外层引号/括号
+ */
+function resolveTerminalTarget(rawTarget, { convCwd = '', projectRoot = '' } = {}) {
+  let text = String(rawTarget || '').trim();
+  if (!text) return null;
+
+  // 去掉首尾包裹的引号/尖括号/反引号
+  text = text.replace(/^['"`<（(]+/, '').replace(/['"`>）),;，。；]+$/, '').trim();
+  if (!text) return null;
+
+  if (/^https?:\/\//i.test(text)) {
+    return { kind: 'url', target: text };
+  }
+
+  // file:// URI 转为本地路径（先去掉 #L... 锚点）
+  if (/^file:\/\//i.test(text)) {
+    const withoutHash = text.split('#')[0];
+    try {
+      text = fileURLToPath(withoutHash);
+    } catch {
+      try {
+        text = decodeURIComponent(withoutHash.replace(/^file:\/\/\//i, ''));
+      } catch {
+        text = withoutHash.replace(/^file:\/\/\//i, '');
+      }
+    }
+  }
+
+  // 构造候选路径（原样 + 剥离 :line[:col] / #L... 后缀）
+  const variants = [];
+  const pushVariant = (v) => {
+    const s = String(v || '').trim();
+    if (s && !variants.includes(s)) variants.push(s);
+  };
+  pushVariant(text);
+  const noHash = text.replace(/#L?\d+(?:[-–]L?\d+)?$/i, '');
+  pushVariant(noHash);
+  // 剥离尾部 :line 或 :line:col（保留 Windows 盘符的 C:）
+  const noLine = noHash.replace(/(?<=.{2}):\d+(?::\d+)?$/, '');
+  pushVariant(noLine);
+  // 兼容行尾可能粘连的中文/英文标点
+  pushVariant(noLine.replace(/[.,;:!?。，；：！？）】\]]+$/, ''));
+
+  const baseDirs = [];
+  if (convCwd) baseDirs.push(convCwd);
+  if (projectRoot && !baseDirs.includes(projectRoot)) baseDirs.push(projectRoot);
+
+  const expandHome = (p) =>
+    /^~[\\/]/.test(p) ? path.join(os.homedir(), p.slice(2)) : p === '~' ? os.homedir() : p;
+
+  const isWinAbs = (p) => /^[A-Za-z]:[\\/]/.test(p) || /^\\\\[^\\]/.test(p);
+
+  for (const variant of variants) {
+    const expanded = expandHome(variant);
+    const candidates = [];
+    if (path.isAbsolute(expanded) || isWinAbs(expanded)) {
+      candidates.push(path.normalize(expanded));
+    } else {
+      for (const dir of baseDirs) {
+        candidates.push(path.resolve(dir, expanded));
+      }
+    }
+    for (const candidate of candidates) {
+      try {
+        const stat = fs.statSync(candidate);
+        return {
+          kind: stat.isDirectory() ? 'dir' : 'file',
+          target: candidate,
+          name: path.basename(candidate) || candidate,
+        };
+      } catch {
+        // try next candidate
+      }
+    }
+  }
+
+  // 独立文件名（如 master.css / build_lesson_html.py）若不在根目录，在当前工作目录/项目内浅层查找。
+  const bareCandidate = variants.find((v) => v && !/[\\/]/.test(v) && /\.[A-Za-z0-9]{1,10}$/.test(v));
+  if (bareCandidate) {
+    for (const dir of baseDirs) {
+      const found = findBareFileInDir(dir, bareCandidate);
+      if (found) {
+        return {
+          kind: 'file',
+          target: found,
+          name: path.basename(found) || bareCandidate,
+        };
+      }
+    }
+  }
+  return null;
+}
+
 function log(...args) {
   console.log('[devatlas]', ...args);
 }
@@ -126,6 +283,10 @@ async function startServer(options = {}) {
   const isDesktop = Boolean(options.isDesktop);
   const onFocusRequest =
     typeof options.onFocusRequest === 'function' ? options.onFocusRequest : null;
+  const onOpenPath =
+    typeof options.onOpenPath === 'function' ? options.onOpenPath : null;
+  const onOpenExternal =
+    typeof options.onOpenExternal === 'function' ? options.onOpenExternal : null;
 
   const initialWorkspace = workspaces.resolveStartupWorkspace({
     initialRoot: options.initialRoot || null,
@@ -1909,6 +2070,50 @@ async function startServer(options = {}) {
     }
     res.json({ ok: true, dir });
   });
+
+  // 终端 Ctrl+Click 打开链接或本地文件（系统默认方式打开 PDF / HTML / 图片 / 代码 / 网页）
+  app.post(
+    '/api/open-link',
+    asyncRoute(async (req, res) => {
+      const rawTarget = asString(req.body?.target, 4000).trim();
+      if (!rawTarget) return res.status(400).json({ ok: false, error: '缺少链接或路径' });
+      const convId = asString(req.body?.convId, 80).trim();
+      const found = convId ? store.findConversation(convId) : null;
+      const projectRoot = store.get().project?.root || '';
+      const convCwd = found ? pty.resolveCwd(found.node) : projectRoot;
+      const resolved = resolveTerminalTarget(rawTarget, { convCwd, projectRoot });
+      if (!resolved) {
+        const en = store.getLanguage(store.get()) === 'en';
+        return res.status(404).json({
+          ok: false,
+          error: en
+            ? `File or URL not found: ${rawTarget}`
+            : `未找到对应文件或链接：${rawTarget}`,
+        });
+      }
+      try {
+        if (resolved.kind === 'url') {
+          if (onOpenExternal) await onOpenExternal(resolved.target);
+          else openWithOsDefault(resolved.target, { isUrl: true });
+        } else if (onOpenPath) {
+          await onOpenPath(resolved.target);
+        } else {
+          openWithOsDefault(resolved.target, { isUrl: false });
+        }
+      } catch (error) {
+        return res.status(500).json({
+          ok: false,
+          error: error?.message || String(error),
+        });
+      }
+      res.json({
+        ok: true,
+        kind: resolved.kind,
+        target: resolved.target,
+        name: resolved.name || resolved.target,
+      });
+    })
+  );
 
   app.get('/api/export', (req, res) => {
     res.setHeader('Content-Disposition', 'attachment; filename="devatlas-state.json"');

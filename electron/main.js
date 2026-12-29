@@ -558,6 +558,13 @@ app.whenReady().then(async () => {
       isDesktop: true,
       initialRoot,
       onFocusRequest: focusMainWindow,
+      onOpenPath: async (filePath) => {
+        const err = await shell.openPath(String(filePath));
+        if (err) throw new Error(err);
+      },
+      onOpenExternal: async (url) => {
+        await shell.openExternal(String(url));
+      },
     });
 
     const targetUrl = isDev && process.env.DEVATLAS_VITE_URL ? process.env.DEVATLAS_VITE_URL : srv.url;

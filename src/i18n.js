@@ -1197,6 +1197,11 @@ const zh = {
   'master.dispatchStatus.interrupted': '已中断',
   'roadmap.masterBadge': '主控派发',
   'node.masterDispatching': '主控派发 {count}',
+  // -------- terminal Ctrl+Click links --------
+  'terminal.linkHintWin': 'Ctrl + 单击打开',
+  'terminal.linkHintMac': '⌘ + 单击打开',
+  'terminal.linkOpened': '已用系统默认方式打开：{target}',
+  'terminal.linkOpenFailed': '无法打开：{target}',
 };
 
 const en = {
@@ -2292,6 +2297,11 @@ const en = {
   'master.dispatchStatus.interrupted': 'Interrupted',
   'roadmap.masterBadge': 'Master Dispatch',
   'node.masterDispatching': 'Master {count}',
+  // -------- terminal Ctrl+Click links --------
+  'terminal.linkHintWin': 'Ctrl + Click to open',
+  'terminal.linkHintMac': '⌘ + Click to open',
+  'terminal.linkOpened': 'Opened with system default app: {target}',
+  'terminal.linkOpenFailed': 'Could not open: {target}',
 };
 
 export const DICT = { zh, en };
