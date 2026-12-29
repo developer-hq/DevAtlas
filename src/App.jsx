@@ -41,14 +41,18 @@ const ROADMAP_OPEN_KEY = 'devatlas.roadmap.open';
 const ROADMAP_HEIGHT_KEY = 'devatlas.roadmap.height';
 const INSPECTOR_TAB_KEY = 'devatlas.inspector.tab';
 const INSPECTOR_WIDTH_KEY = 'devatlas.inspector.width';
-const INSPECTOR_MIN_WIDTH = 420;
-const INSPECTOR_MAX_WIDTH = 960;
+const INSPECTOR_MIN_WIDTH = 380;
 const INSPECTOR_DEFAULT_WIDTH = 580;
+
+function getInspectorMaxWidth() {
+  if (typeof window === 'undefined' || !window.innerWidth) return 1800;
+  return Math.max(960, Math.round(window.innerWidth - 120));
+}
 
 function clampInspectorWidth(value) {
   const number = Number(value);
   if (!Number.isFinite(number)) return INSPECTOR_DEFAULT_WIDTH;
-  return Math.max(INSPECTOR_MIN_WIDTH, Math.min(INSPECTOR_MAX_WIDTH, Math.round(number)));
+  return Math.max(INSPECTOR_MIN_WIDTH, Math.min(getInspectorMaxWidth(), Math.round(number)));
 }
 
 function readInspectorTab() {
@@ -299,6 +303,10 @@ export default function App() {
   const lastWsToastRef = useRef({ key: '', at: 0 });
   const toastTimer = useRef(null);
   const clipboardRef = useRef(null);
+  // 进入对话默认自动启动终端：防重入集合 + 手动停止记录（避免点停止后被立刻拉起）。
+  const startingIdsRef = useRef(new Set());
+  const manualStoppedRef = useRef(new Set());
+  const autoStartedMasterRef = useRef(new Set());
   // 语言同步：URL ?lang= 永远优先；用户手动切换过就不再被项目设置覆盖。
   const langTouchedRef = useRef(false);
   const settingsLangSyncedRef = useRef(false);
@@ -605,6 +613,8 @@ export default function App() {
         if (Array.isArray(nextState.intakeHandoffs)) setIntakeHandoffs(nextState.intakeHandoffs);
       }
       setSelectedMasterAgentId('master-chat');
+      manualStoppedRef.current.clear();
+      autoStartedMasterRef.current.clear();
       setSelectedNodeId(null);
       setActiveConvId(null);
       setDockOpen(false);
@@ -980,12 +990,48 @@ export default function App() {
     wsPopoverOpen,
   ]);
 
-  const openConv = useCallback((nodeId, convId) => {
-    setSelectedNodeId(nodeId);
-    setActiveConvId(convId);
-    setDockOpen(true);
-    setInspectorOpen(true);
-  }, []);
+  const ensureAgentStarted = useCallback(
+    async (convId, { kind = 'conv', cliType = 'claude' } = {}) => {
+      if (!convId) return;
+      if (cliType !== 'shell' && clis && !anyAiCliFound(clis)) return;
+      if (startingIdsRef.current.has(convId)) return;
+      startingIdsRef.current.add(convId);
+      try {
+        await api.startConversation(convId, 112, 32);
+        if (kind === 'master') {
+          setMasterEpoch((value) => value + 1);
+        } else if (kind === 'intake') {
+          setIntakeEpochs((prev) => ({ ...prev, [convId]: (prev[convId] || 0) + 1 }));
+        } else {
+          setEpoch((value) => value + 1);
+        }
+      } catch (error) {
+        if (/未找到.*CLI|not found.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
+      } finally {
+        startingIdsRef.current.delete(convId);
+      }
+    },
+    [clis]
+  );
+
+  const openConv = useCallback(
+    (nodeId, convId) => {
+      setSelectedNodeId(nodeId);
+      setActiveConvId(convId);
+      setDockOpen(true);
+      setInspectorOpen(true);
+      if (!convId) return;
+      manualStoppedRef.current.delete(convId);
+      const found = findConversation(state, convId);
+      if (!found || (found.conv.windowMode !== 'multi' && !isLive(found.conv.status) && found.conv.status !== 'stopping')) {
+        ensureAgentStarted(convId, {
+          kind: 'conv',
+          cliType: found?.conv?.cliType || selectedCli,
+        });
+      }
+    },
+    [ensureAgentStarted, selectedCli, state]
+  );
 
   const openFolder = useCallback(
     async (convId) => {
@@ -1068,6 +1114,7 @@ export default function App() {
 
   const startMaster = useCallback(async () => {
     if (masterBusy) return;
+    manualStoppedRef.current.delete(masterId);
     setInspectorOpen(true);
     changeRightTab('master');
     setMasterBusy(true);
@@ -1097,6 +1144,7 @@ export default function App() {
 
   const stopMaster = useCallback(async () => {
     if (masterBusy) return;
+    manualStoppedRef.current.add(masterId);
     setMasterBusy(true);
     try {
       await api.stopConversation(masterId);
@@ -1350,6 +1398,7 @@ export default function App() {
   const startIntake = useCallback(
     async (id) => {
       if (!id || masterBusy) return;
+      manualStoppedRef.current.delete(id);
       setMasterBusy(true);
       try {
         await api.startConversation(id, 112, 32);
@@ -1383,6 +1432,7 @@ export default function App() {
   const stopIntake = useCallback(
     async (id) => {
       if (!id || masterBusy) return;
+      manualStoppedRef.current.add(id);
       setMasterBusy(true);
       try {
         await api.stopConversation(id);
@@ -1456,6 +1506,51 @@ export default function App() {
       notify(error.message);
     }
   }, [notify]);
+
+  // 切入主控或某个入口 Agent 时，若尚未运行则自动启动，无需再手动点一次启动按钮。
+  const selectMasterAgent = useCallback(
+    (agentId) => {
+      if (!agentId) return;
+      setSelectedMasterAgentId(agentId);
+      manualStoppedRef.current.delete(agentId);
+      if (agentId === masterId) {
+        const mc = state?.masterChat;
+        if (!mc || (!isLive(mc.status) && mc.status !== 'stopping')) {
+          autoStartedMasterRef.current.add(agentId);
+          ensureAgentStarted(agentId, { kind: 'master', cliType: mc?.cliType || 'claude' });
+        }
+        return;
+      }
+      const intake = (state?.intakeChats || []).find((c) => c && c.id === agentId);
+      if (intake && !isLive(intake.status) && intake.status !== 'stopping') {
+        autoStartedMasterRef.current.add(agentId);
+        ensureAgentStarted(agentId, { kind: 'intake', cliType: intake.cliType || 'claude' });
+      }
+    },
+    [ensureAgentStarted, masterId, state?.intakeChats, state?.masterChat]
+  );
+
+  // 首次打开或切回右侧「主 Chat」面板时，自动激活当前选中的主控 / 入口对话。
+  useEffect(() => {
+    if (!state || !inspectorOpen || rightTab !== 'master') return;
+    const targetId = selectedMasterAgentId || masterId;
+    if (manualStoppedRef.current.has(targetId) || autoStartedMasterRef.current.has(targetId)) {
+      return;
+    }
+    if (targetId === masterId) {
+      const mc = state.masterChat;
+      if (mc && !isLive(mc.status) && mc.status !== 'stopping') {
+        autoStartedMasterRef.current.add(targetId);
+        ensureAgentStarted(targetId, { kind: 'master', cliType: mc.cliType || 'claude' });
+      }
+      return;
+    }
+    const intake = (state.intakeChats || []).find((c) => c && c.id === targetId);
+    if (intake && !isLive(intake.status) && intake.status !== 'stopping') {
+      autoStartedMasterRef.current.add(targetId);
+      ensureAgentStarted(targetId, { kind: 'intake', cliType: intake.cliType || 'claude' });
+    }
+  }, [ensureAgentStarted, inspectorOpen, masterId, rightTab, selectedMasterAgentId, state]);
 
   // 侧边栏关闭时收到新的待批准动作：用 toast 提醒，避免主 Chat 阻塞无人知晓。
   const pendingMasterCount = useMemo(
@@ -1588,7 +1683,7 @@ export default function App() {
       if (item.convId === masterId || item.nodeId === '__master__') {
         setInspectorOpen(true);
         changeRightTab('master');
-        setSelectedMasterAgentId(masterId);
+        selectMasterAgent(masterId);
         if (!item.read) markNotifRead(item.id);
         setPreviewNotif(null);
         return;
@@ -1600,7 +1695,7 @@ export default function App() {
       ) {
         setInspectorOpen(true);
         changeRightTab('master');
-        setSelectedMasterAgentId(item.convId);
+        selectMasterAgent(item.convId);
         if (!item.read) markNotifRead(item.id);
         setPreviewNotif(null);
         return;
@@ -1619,7 +1714,7 @@ export default function App() {
       if (!item.read) markNotifRead(item.id);
       setPreviewNotif(null);
     },
-    [changeRightTab, markNotifRead, masterId, openConv, setConvMode, state]
+    [changeRightTab, markNotifRead, masterId, openConv, selectMasterAgent, setConvMode, state]
   );
 
   // 通知全局快捷键：Alt+1..9 打开第 n 条通知，Alt+N 打开最新一条。
@@ -2841,7 +2936,7 @@ export default function App() {
             intakeChats={state.intakeChats || []}
             intakeHandoffs={intakeHandoffs}
             selectedMasterAgentId={selectedMasterAgentId}
-            onSelectMasterAgent={setSelectedMasterAgentId}
+            onSelectMasterAgent={selectMasterAgent}
             masterBusy={masterBusy}
             masterEpoch={masterEpoch}
             intakeEpochs={intakeEpochs}

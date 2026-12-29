@@ -1339,9 +1339,9 @@ html[lang='en'] .react-flow__minimap::after {
 
 /* ---------------- inspector ---------------- */
 .inspector {
-  width: var(--inspector-width, 420px);
-  flex: 0 0 var(--inspector-width, 420px);
-  max-width: min(760px, calc(100vw - 180px));
+  width: var(--inspector-width, 580px);
+  flex: 0 0 var(--inspector-width, 580px);
+  max-width: calc(100vw - 120px);
   height: 100%;
   border-left: 1px solid var(--line-soft);
   background: rgba(10, 15, 22, 0.92);
@@ -6192,10 +6192,10 @@ html[lang='en'] .react-flow__minimap::after {
 /* ---------------- right sidebar: tabs + resizer ---------------- */
 .inspector-resizer {
   position: absolute;
-  left: -3px;
+  left: -5px;
   top: 0;
   bottom: 0;
-  width: 7px;
+  width: 10px;
   z-index: 24;
   cursor: col-resize;
   touch-action: none;
@@ -6204,10 +6204,10 @@ html[lang='en'] .react-flow__minimap::after {
 .inspector-resizer::after {
   content: '';
   position: absolute;
-  left: 3px;
+  left: 5px;
   top: 0;
   bottom: 0;
-  width: 1px;
+  width: 2px;
   background: transparent;
   transition: background 0.15s, box-shadow 0.15s;
 }

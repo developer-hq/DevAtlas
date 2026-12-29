@@ -159,7 +159,12 @@ export default function Inspector({
     0
   );
 
-  const sidebarWidth = Number(width) > 0 ? Math.max(420, Math.min(960, Math.round(width))) : 580;
+  const maxSidebarWidth =
+    typeof window !== 'undefined' && window.innerWidth
+      ? Math.max(960, Math.round(window.innerWidth - 120))
+      : 1800;
+  const sidebarWidth =
+    Number(width) > 0 ? Math.max(380, Math.min(maxSidebarWidth, Math.round(width))) : 580;
   const masterInfo = masterChat || state.masterChat || null;
   const masterLive = isLive(masterInfo?.status);
   const masterMeta = statusMeta(masterInfo?.status || 'idle', lang);
@@ -175,7 +180,7 @@ export default function Inspector({
     (item) => item && (item.status === 'queued' || item.status === 'delivering')
   ).length;
 
-  // Drag the left edge to resize the sidebar (420px – 960px, persisted by App).
+  // Drag the left edge to resize the sidebar (380px – viewport-120px, persisted by App).
   const startResize = (event) => {
     if (!onResizeWidth) return;
     event.preventDefault();
@@ -183,9 +188,13 @@ export default function Inspector({
     const startWidth = sidebarWidth;
     document.body.classList.add('is-resizing-inspector');
     const onMove = (moveEvent) => {
+      const liveMax =
+        typeof window !== 'undefined' && window.innerWidth
+          ? Math.max(960, Math.round(window.innerWidth - 120))
+          : 1800;
       const next = Math.max(
-        420,
-        Math.min(960, Math.round(startWidth + (startX - moveEvent.clientX)))
+        380,
+        Math.min(liveMax, Math.round(startWidth + (startX - moveEvent.clientX)))
       );
       onResizeWidth(next);
     };
@@ -198,6 +207,14 @@ export default function Inspector({
     window.addEventListener('pointermove', onMove);
     window.addEventListener('pointerup', onUp);
     window.addEventListener('pointercancel', onUp);
+  };
+
+  // Double-click the left edge to quickly toggle between wide mode (~72% viewport) and default (580px).
+  const toggleWideSidebar = () => {
+    if (!onResizeWidth) return;
+    const vw = typeof window !== 'undefined' && window.innerWidth ? window.innerWidth : 1440;
+    const wideWidth = Math.max(820, Math.min(vw - 120, Math.round(vw * 0.72)));
+    onResizeWidth(sidebarWidth >= wideWidth - 40 ? 580 : wideWidth);
   };
 
   // Shared shell: both the project overview and task-group views keep the
@@ -213,8 +230,10 @@ export default function Inspector({
         className="inspector-resizer"
         role="separator"
         aria-orientation="vertical"
-        aria-label={isEn ? 'Resize right sidebar' : '拖拽调整右侧栏宽度'}
+        aria-label={isEn ? 'Drag to resize right sidebar (double-click to toggle wide)' : '拖拽调整右侧栏宽度（双击快速切换宽屏）'}
+        title={isEn ? 'Drag to resize · Double-click to toggle wide mode' : '拖拽调宽 · 双击快速切换宽屏'}
         onPointerDown={startResize}
+        onDoubleClick={toggleWideSidebar}
       />
       <div className="inspector-tabs" role="tablist">
         <button
