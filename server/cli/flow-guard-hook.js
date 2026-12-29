@@ -57,10 +57,18 @@ const SELF_TRIGGER_RE =
 const MASTER_CTL_RE = /master-ctl(?:\.js)?|\/api\/master(?:\/|["'`\s]|$)/i;
 
 const WORKER_MASTER_DENY_REASON_ZH =
-  'DevAtlas SuperAgent 隔离护栏：分控 Worker 禁止调用主控 master-ctl / /api/master 接口。请专注完成当前任务，完成后系统会自动向主控汇报结果。';
+  'DevAtlas SuperAgent 隔离护栏：分控/入口 Agent 禁止直接调用主控 master-ctl / /api/master 接口。入口 Agent 请通过 intake-ctl.js 向主控提交已澄清需求；分控 Worker 请专注完成当前任务。';
 
 const WORKER_MASTER_DENY_REASON_EN =
-  'DevAtlas SuperAgent isolation guard: Worker agents must not call master-ctl or /api/master APIs. Focus on your assigned task; DevAtlas automatically reports your completion back to the Master Router.';
+  'DevAtlas SuperAgent isolation guard: Worker/Intake agents must not call master-ctl or /api/master directly. Intake agents should submit clarified requirements via intake-ctl.js; Workers should focus on their assigned task.';
+
+const INTAKE_WRITE_DENY_REASON_ZH =
+  'DevAtlas 入口需求澄清护栏：入口 Agent 仅负责只读调研代码库与向用户澄清需求，禁止直接修改项目代码文件。需求明确后请通过 intake-ctl.js submit 递交给主控 Agent 分发执行。';
+
+const INTAKE_WRITE_DENY_REASON_EN =
+  'DevAtlas Intake guard: Requirement Intake agents are read-only interviewers and must not directly edit project code. Once clarified, submit the spec via intake-ctl.js submit to the Master Agent.';
+
+const INTAKE_MUTATING_TOOLS = new Set(['write', 'edit', 'multiedit', 'notebookedit']);
 
 function parseFlags(argv) {
   const flags = {};
@@ -192,12 +200,19 @@ async function main() {
         ? data.toolInput
         : {};
 
-  // ---------------- 规则 1：禁止自我触发 DevAtlas 流控 ----------------
+  // ---------------- 规则 1：禁止自我触发 DevAtlas 流控 / 入口越权 ----------------
   const normalizedToolName = toolName.trim().toLowerCase();
+  const isMasterChat = process.env.DEVATLAS_MASTER_CHAT === '1';
+  const isIntakeChat = process.env.DEVATLAS_INTAKE_CHAT === '1';
+
+  // 入口 Agent 只做只读调研与需求澄清，禁止直接 Write / Edit 项目代码文件。
+  if (isIntakeChat && INTAKE_MUTATING_TOOLS.has(normalizedToolName)) {
+    deny(wantsEnglish() ? INTAKE_WRITE_DENY_REASON_EN : INTAKE_WRITE_DENY_REASON_ZH);
+  }
+
   if (SHELL_TOOL_NAMES.has(normalizedToolName)) {
     const command = typeof toolInput.command === 'string' ? toolInput.command : '';
-    // 全局主 Chat 允许调用 master-ctl / /api/master/；分控 Worker 严禁反向调用主控接口。
-    const isMasterChat = process.env.DEVATLAS_MASTER_CHAT === '1';
+    // 全局主 Chat 允许调用 master-ctl / /api/master/；分控 Worker 与入口 Agent 严禁反向调用主控写接口。
     const hitsMaster = command && MASTER_CTL_RE.test(command);
     if (!isMasterChat && hitsMaster) {
       deny(wantsEnglish() ? WORKER_MASTER_DENY_REASON_EN : WORKER_MASTER_DENY_REASON_ZH);

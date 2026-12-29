@@ -24,6 +24,7 @@ const { createFlowController } = require('./flow');
 const { createTimelineTracker, makeTimelineSnippet } = require('./timeline');
 const { createDispatcher } = require('./dispatcher');
 const { createMasterController } = require('./master');
+const { createIntakeController } = require('./intake');
 const naming = require('./naming');
 const summary = require('./summary');
 const skills = require('./skills');
@@ -338,7 +339,12 @@ async function startServer(options = {}) {
   function sweepWorkspaceImages() {
     try {
       const activeIds = new Set();
-      for (const node of store.get().nodes || []) {
+      const st = store.get();
+      if (st.masterChat?.id) activeIds.add(String(st.masterChat.id));
+      for (const intake of st.intakeChats || []) {
+        if (intake && intake.id) activeIds.add(String(intake.id));
+      }
+      for (const node of st.nodes || []) {
         for (const conv of node.conversations || []) {
           if (conv && conv.id) activeIds.add(String(conv.id));
         }
@@ -411,8 +417,14 @@ async function startServer(options = {}) {
   let timeline = null;
   let dispatcher = null;
   let master = null;
+  let intake = null;
   const cliInstaller = createCliInstaller({ registry, store, broadcast });
   const isMasterConv = (convId) => convId === store.MASTER_CONV_ID;
+  const isIntakeConv = (convId) => {
+    const found = store.findConversation(convId);
+    return Boolean(found && found.isIntake);
+  };
+  const isVirtualConv = (convId) => isMasterConv(convId) || isIntakeConv(convId);
   const pty = createManager({
     broadcast,
     broadcastTerminal,
@@ -421,24 +433,29 @@ async function startServer(options = {}) {
       naming.nameFromPrompt(convId, prompt);
     },
     onUserPrompt: (convId, line) => {
-      // 全局主 Chat 独立于任务组画布、A2A 流控与 Roadmap 时间线，避免打字/提交触发画布全量广播。
-      if (isMasterConv(convId)) return;
+      // 全局主 Chat 与入口澄清 Agent 独立于任务组画布、A2A 流控与 Roadmap 时间线，避免打字/提交触发画布全量广播。
+      if (isVirtualConv(convId)) return;
       flow?.onUserPrompt(convId, line);
       timeline?.beginRun({ convId, trigger: 'user', prompt: line });
     },
     onExit: (convId, exitCode) => {
-      if (!isMasterConv(convId)) timeline?.onPtyExit(convId, exitCode);
+      if (!isVirtualConv(convId)) timeline?.onPtyExit(convId, exitCode);
       dispatcher?.onPtyExit(convId, exitCode);
+      intake?.onDispatchSettled();
     },
     onIdle: (convId) => {
-      if (!isMasterConv(convId)) {
+      if (isMasterConv(convId)) {
+        intake?.onMasterIdle();
+      } else if (isIntakeConv(convId)) {
+        naming.start(convId);
+      } else {
         naming.start(convId);
         handoff?.onConvIdle(convId);
       }
       dispatcher?.onConvIdle(convId);
     },
     onStart: (convId, meta) => {
-      if (isMasterConv(convId)) return;
+      if (isVirtualConv(convId)) return;
       handoff
         ?.deliverPendingLinks(convId, { afterStart: true, resume: meta?.resume })
         .catch((err) => {
@@ -446,12 +463,12 @@ async function startServer(options = {}) {
         });
     },
     onRunning: (convId) => {
-      if (isMasterConv(convId)) return;
+      if (isVirtualConv(convId)) return;
       handoff?.onConvRunning(convId);
       flow?.onConvRunning(convId);
     },
     onReset: (convId) => {
-      if (isMasterConv(convId)) return;
+      if (isVirtualConv(convId)) return;
       handoff?.onSessionReset(convId);
       flow?.onSessionReset(convId);
       dispatcher?.onConvReset(convId);
@@ -464,9 +481,16 @@ async function startServer(options = {}) {
     pty,
     broadcast,
     onTurnComplete: (payload) => {
-      flow?.onConvTurnComplete(payload?.convId, payload);
-      dispatcher?.onConvTurnComplete(payload?.convId, payload);
-      timeline?.finishRun(payload?.convId, {
+      const convId = payload?.convId;
+      if (isMasterConv(convId)) {
+        intake?.onMasterIdle();
+        return;
+      }
+      if (isIntakeConv(convId)) return;
+      flow?.onConvTurnComplete(convId, payload);
+      dispatcher?.onConvTurnComplete(convId, payload);
+      intake?.onDispatchSettled();
+      timeline?.finishRun(convId, {
         status: 'done',
         prompt: payload?.lastUserPrompt,
         result: payload?.assistantResult,
@@ -510,6 +534,14 @@ async function startServer(options = {}) {
     broadcast,
   });
   master = createMasterController({ store, workdoc, flow, dispatcher, broadcast });
+  intake = createIntakeController({
+    store,
+    pty,
+    registry,
+    dispatcher,
+    notifications,
+    broadcast,
+  });
   naming.init({ broadcast });
 
   // 每个任务组的文档初始化任务去重
@@ -707,6 +739,7 @@ async function startServer(options = {}) {
     flow?.reset?.();
     dispatcher?.reset?.();
     master?.resetAll?.('workspace_switched');
+    intake?.reset?.();
     notifications?.clear?.();
     timeline?.reset?.();
     workdocJobs.clear();
@@ -759,6 +792,7 @@ async function startServer(options = {}) {
     broadcast({ type: 'flow-state', flowState: flow.getFlowSnapshot() });
     broadcast({ type: 'handoff-locks', locks: handoff.getLockedState() });
     broadcast({ type: 'master-dispatches', dispatches: dispatcher.listDispatches() });
+    broadcast({ type: 'intake-handoffs', handoffs: intake.listHandoffs() });
 
     log(`已切换工作区：${activeWorkspace?.name || nextWorkspace.name} (${nextWorkspace.root})`);
 
@@ -1943,6 +1977,7 @@ async function startServer(options = {}) {
   app.post('/api/master/dispatches/:id/cancel', (req, res) => {
     const result = dispatcher.cancelDispatch(req.params.id, asString(req.body?.reason, 300));
     if (!result.ok) return res.status(result.status || 409).json(result);
+    intake?.onDispatchSettled();
     res.json(result);
   });
 
@@ -1993,6 +2028,144 @@ async function startServer(options = {}) {
   app.post('/api/master/approvals/:id/reject', (req, res) => {
     const result = master.reject(req.params.id, req.body?.reason);
     if (!result.ok && result.status) return res.status(result.status).json(result);
+    res.json(result);
+  });
+
+  // ---------------- Tier-1 入口需求澄清 Agent（Grill-Me Intake -> Master） ----------------
+  app.get('/api/intake/chats', (req, res) => {
+    res.json({
+      ok: true,
+      intakeChats: store.listIntakeChats(),
+      handoffs: intake.listHandoffs(),
+      masterStatus: intake.getMasterStatus(),
+    });
+  });
+
+  app.post('/api/intake/chats', (req, res) => {
+    const body = req.body || {};
+    let cliType;
+    if (body.cliType !== undefined) {
+      if (!isValidCliType(body.cliType)) {
+        return res.status(400).json({ ok: false, error: '不支持的 CLI 类型' });
+      }
+      cliType = normalizeCliType(body.cliType);
+    }
+    const deliveryMode = store.INTAKE_DELIVERY_MODES.includes(body.deliveryMode)
+      ? body.deliveryMode
+      : 'wait_master';
+    const title = asString(body.title, 80).trim();
+    const created = store.addIntakeChat({
+      title,
+      titleSource: title ? 'user' : 'pending',
+      cliType,
+      deliveryMode,
+    });
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    res.status(201).json({ ok: true, intake: created });
+  });
+
+  app.patch('/api/intake/chats/:id', (req, res) => {
+    const id = asString(req.params.id, 80).trim();
+    const existing = store.findIntakeChat(id);
+    if (!existing) return res.status(404).json({ ok: false, error: '入口 Agent 不存在' });
+    const body = req.body || {};
+    const patch = {};
+    if (body.title !== undefined) {
+      const title = asString(body.title, 80).trim();
+      if (title) {
+        patch.title = title;
+        patch.titleSource = 'user';
+      }
+    }
+    if (body.cliType !== undefined) {
+      if (!isValidCliType(body.cliType)) {
+        return res.status(400).json({ ok: false, error: '不支持的 CLI 类型' });
+      }
+      patch.cliType = normalizeCliType(body.cliType);
+    }
+    if (body.deliveryMode !== undefined) {
+      if (!store.INTAKE_DELIVERY_MODES.includes(body.deliveryMode)) {
+        return res.status(400).json({ ok: false, error: '不支持的递交模式' });
+      }
+      patch.deliveryMode = body.deliveryMode;
+    }
+    if (body.stage !== undefined && store.INTAKE_STAGES.includes(body.stage)) {
+      patch.stage = body.stage;
+    }
+    const updated = store.updateIntakeChat(id, patch);
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true, intake: updated });
+  });
+
+  app.delete('/api/intake/chats/:id', (req, res) => {
+    const id = asString(req.params.id, 80).trim();
+    const existing = store.findIntakeChat(id);
+    if (!existing) return res.status(404).json({ ok: false, error: '入口 Agent 不存在' });
+    try {
+      pty.remove(id);
+    } catch {}
+    try {
+      notifications.dismissForConv(id);
+    } catch {}
+    store.deleteIntakeChat(id);
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true, id });
+  });
+
+  app.get('/api/intake/master-status', (req, res) => {
+    res.json({ ok: true, ...intake.getMasterStatus() });
+  });
+
+  app.get('/api/intake/overview', (req, res) => {
+    res.json({ ok: true, overview: master.getOverview() });
+  });
+
+  app.get('/api/intake/handoffs', (req, res) => {
+    const intakeId = asString(req.query?.intakeId, 80).trim();
+    let handoffs = intake.listHandoffs();
+    if (intakeId) {
+      handoffs = handoffs.filter((item) => item && item.intakeId === intakeId);
+    }
+    res.json({
+      ok: true,
+      handoffs,
+      masterStatus: intake.getMasterStatus(),
+    });
+  });
+
+  app.post('/api/intake/handoffs', (req, res) => {
+    try {
+      const result = intake.submitHandoff(req.body || {});
+      res.status(201).json(result);
+    } catch (error) {
+      res
+        .status(error && error.status ? error.status : 500)
+        .json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  app.post('/api/intake/handoffs/clear', (req, res) => {
+    const handoffs = intake.clearFinished();
+    res.json({ ok: true, handoffs });
+  });
+
+  app.post(
+    '/api/intake/handoffs/:id/deliver',
+    asyncRoute(async (req, res) => {
+      const result = await intake.deliverNow(req.params.id, {
+        forceInterrupt: Boolean(req.body?.forceInterrupt),
+      });
+      if (!result.ok) return res.status(result.status || 409).json(result);
+      res.json(result);
+    })
+  );
+
+  app.post('/api/intake/handoffs/:id/cancel', (req, res) => {
+    const result = intake.cancelHandoff(req.params.id, asString(req.body?.reason, 300));
+    if (!result.ok) return res.status(result.status || 409).json(result);
     res.json(result);
   });
 
@@ -2292,10 +2465,11 @@ async function startServer(options = {}) {
     } catch (error) {
       console.error('[timeline] initial push failed:', error.message);
     }
-    // 恢复主 Chat 的待审批卡片与 SuperAgent 派发队列，避免刷新后丢失。
+    // 恢复主 Chat 的待审批卡片、SuperAgent 派发队列与入口需求递交队列，避免刷新后丢失。
     try {
       ws.send(JSON.stringify({ type: 'master-approvals', approvals: master.listApprovals() }));
       ws.send(JSON.stringify({ type: 'master-dispatches', dispatches: dispatcher.listDispatches() }));
+      ws.send(JSON.stringify({ type: 'intake-handoffs', handoffs: intake.listHandoffs() }));
     } catch (error) {
       console.error('[master] initial approvals/dispatches push failed:', error.message);
     }
@@ -2481,6 +2655,7 @@ async function startServer(options = {}) {
     handoff?.stop();
     flow?.stop();
     dispatcher?.stop();
+    intake?.stop();
     pty.shutdown();
     store.flushSave();
     workspaces.clearDaemonInfo(process.pid);

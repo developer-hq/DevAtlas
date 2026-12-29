@@ -116,7 +116,7 @@ function createTimelineTracker(options = {}) {
     const id = asId(convId);
     if (!id) return null;
     const found = storeRef.findConversation(id);
-    if (!found || found.isMaster) {
+    if (!found || found.isMaster || found.isIntake) {
       activeRunByConv.delete(id);
       return null;
     }
@@ -189,7 +189,7 @@ function createTimelineTracker(options = {}) {
     const id = asId(convId);
     if (!id) return null;
     const found = storeRef.findConversation(id);
-    if (!found || found.isMaster) {
+    if (!found || found.isMaster || found.isIntake) {
       activeRunByConv.delete(id);
       return null;
     }

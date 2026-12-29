@@ -6350,15 +6350,25 @@ body.is-resizing-inspector {
   justify-content: center;
 }
 
-/* ---------------- global master chat panel ---------------- */
+/* ---------------- global master chat panel (3-Tier: Main + Right Agent Rail) ---------------- */
 .master-panel {
   flex: 1;
   min-height: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  overflow: hidden;
   background:
-    radial-gradient(420px 220px at 100% -10%, rgba(232, 180, 95, 0.045), transparent 70%),
+    radial-gradient(420px 220px at 80% -10%, rgba(232, 180, 95, 0.045), transparent 70%),
     transparent;
+}
+
+.master-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .master-head {
@@ -7317,4 +7327,610 @@ body.is-resizing-inspector {
   margin-top: 11px;
   height: 34px;
   font-size: 12px;
+}
+
+/* Persistent multi-terminal slots inside .master-term-body */
+.master-term-slot {
+  display: none;
+  flex: 1;
+  min-height: 0;
+  position: relative;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.master-term-slot.is-active {
+  display: flex;
+}
+
+.master-term-slot > .terminal-stage {
+  flex: 1;
+  min-height: 0;
+}
+
+.master-term-slot:has(.master-empty-card) {
+  overflow-y: auto;
+}
+
+.master-empty-card--intake {
+  background:
+    radial-gradient(340px 180px at 100% 0%, rgba(106, 169, 240, 0.1), transparent 70%),
+    radial-gradient(260px 160px at 0% 100%, rgba(183, 155, 240, 0.07), transparent 70%),
+    #0b111a;
+}
+
+.master-empty-card--intake .master-empty-kicker {
+  color: #82bcf7;
+}
+
+.master-empty-card--intake .master-empty-bullets li::before {
+  color: #82bcf7;
+}
+
+/* ---------------- Right Vertical Agent Rail (Master pinned top + Intake list below) ---------------- */
+.master-rail {
+  flex: 0 0 156px;
+  width: 156px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--line-soft);
+  background: rgba(7, 10, 16, 0.88);
+  overflow: hidden;
+}
+
+.master-rail-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.master-rail-section--master {
+  flex: 0 0 auto;
+  padding: 8px 7px 8px;
+}
+
+.master-rail-section--intakes {
+  flex: 1;
+  min-height: 0;
+  padding: 7px 7px 8px;
+  overflow: hidden;
+}
+
+.master-rail-divider {
+  flex: 0 0 1px;
+  height: 1px;
+  margin: 0 8px;
+  background: linear-gradient(90deg, transparent, rgba(232, 180, 95, 0.25), transparent);
+}
+
+.master-rail-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 0 2px 6px;
+  font-family: var(--font-mono);
+  font-size: 9px;
+  letter-spacing: 0.09em;
+  color: var(--dim);
+  text-transform: uppercase;
+}
+
+.master-rail-head em {
+  margin-left: 4px;
+  font-style: normal;
+  color: var(--muted);
+}
+
+.master-rail-add {
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(106, 169, 240, 0.42);
+  background: rgba(106, 169, 240, 0.12);
+  color: #9bc5f7;
+  font-size: 9.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.14s, border-color 0.14s, color 0.14s;
+}
+
+.master-rail-add:hover:not(:disabled) {
+  background: rgba(106, 169, 240, 0.22);
+  border-color: rgba(106, 169, 240, 0.72);
+  color: #dcecff;
+}
+
+.master-rail-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 1px;
+}
+
+.master-rail-item {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 7px;
+  border-radius: 8px;
+  border: 1px solid #1c2738;
+  background: rgba(13, 19, 29, 0.85);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.14s, border-color 0.14s, box-shadow 0.14s;
+}
+
+.master-rail-item:hover {
+  background: #141e2e;
+  border-color: #2c3e59;
+}
+
+.master-rail-item.is-master {
+  border-color: rgba(232, 180, 95, 0.24);
+  background: linear-gradient(180deg, rgba(27, 22, 13, 0.52), rgba(14, 19, 29, 0.92));
+}
+
+.master-rail-item.is-master.is-active {
+  border-color: rgba(232, 180, 95, 0.62);
+  background: linear-gradient(180deg, rgba(46, 35, 16, 0.65), rgba(18, 23, 34, 0.96));
+  box-shadow: inset 2px 0 0 var(--gold);
+}
+
+.master-rail-item.is-intake.is-active {
+  border-color: rgba(106, 169, 240, 0.58);
+  background: linear-gradient(180deg, rgba(18, 30, 48, 0.9), rgba(12, 19, 31, 0.96));
+  box-shadow: inset 2px 0 0 #6aa9f0;
+}
+
+.master-rail-item-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.master-rail-item-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 10.5px;
+  font-weight: 600;
+  color: #dbe4f1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.master-rail-item.is-master .master-rail-item-name {
+  color: #f4d395;
+}
+
+.master-rail-del {
+  flex: 0 0 auto;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  line-height: 1;
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 0.12s, background 0.12s, color 0.12s;
+}
+
+.master-rail-item:hover .master-rail-del,
+.master-rail-item.is-active .master-rail-del {
+  opacity: 1;
+}
+
+.master-rail-del:hover {
+  background: rgba(224, 122, 139, 0.2);
+  color: #f2a2af;
+}
+
+.master-rail-item-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.master-rail-cli {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+}
+
+.master-rail-status {
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+}
+
+.master-rail-badge {
+  padding: 0 4px;
+  border-radius: 6px;
+  font-family: var(--font-mono);
+  font-size: 8px;
+  font-weight: 600;
+}
+
+.master-rail-badge.is-intake {
+  background: rgba(106, 169, 240, 0.16);
+  color: #9bc5f7;
+  border: 1px solid rgba(106, 169, 240, 0.35);
+}
+
+.master-rail-badge.is-dispatch {
+  background: rgba(98, 198, 201, 0.14);
+  color: #8fe0e3;
+  border: 1px solid rgba(98, 198, 201, 0.35);
+}
+
+.master-rail-badge.is-approval {
+  background: var(--gold);
+  color: #171207;
+}
+
+.master-rail-stage {
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 8.5px;
+  font-weight: 600;
+  border: 1px solid #28364c;
+  color: #9db0cb;
+  background: rgba(22, 32, 48, 0.7);
+}
+
+.master-rail-stage.is-queued {
+  border-color: rgba(232, 180, 95, 0.45);
+  background: rgba(232, 180, 95, 0.12);
+  color: #f3c97c;
+}
+
+.master-rail-stage.is-delivered {
+  border-color: rgba(111, 207, 151, 0.42);
+  background: rgba(111, 207, 151, 0.12);
+  color: #8ee2b2;
+}
+
+.master-rail-mode {
+  margin-left: auto;
+  font-size: 9.5px;
+  line-height: 1;
+}
+
+.master-rail-empty {
+  padding: 8px 5px;
+  border-radius: 8px;
+  border: 1px dashed #253348;
+  background: rgba(11, 16, 25, 0.65);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.master-rail-empty p {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.48;
+  color: var(--dim);
+}
+
+.inspector-tab-badge--intake {
+  background: #6aa9f0;
+  color: #071321;
+}
+
+/* ---------------- Intake Header, Banner & Handoff Queue ---------------- */
+.master-head--intake {
+  background: linear-gradient(180deg, rgba(14, 23, 37, 0.88), rgba(9, 13, 20, 0.76));
+}
+
+.intake-title-editable {
+  cursor: text;
+}
+
+.intake-rename-input {
+  width: 100%;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid rgba(106, 169, 240, 0.6);
+  background: #080c13;
+  color: #e6eefb;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.intake-delivery-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.intake-delivery-label {
+  font-size: 9.5px;
+  color: var(--dim);
+  white-space: nowrap;
+}
+
+.intake-mode-select {
+  min-width: 106px;
+}
+
+.master-intake-banner {
+  flex: 0 1 auto;
+  max-height: 36%;
+  overflow-y: auto;
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(10, 16, 26, 0.76);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.master-intake-banner-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.intake-master-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  color: #b7c8df;
+  min-width: 0;
+}
+
+.intake-master-state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: 0 0 6px;
+  background: var(--green);
+}
+
+.intake-master-state.is-busy i {
+  background: var(--gold);
+  box-shadow: 0 0 8px rgba(232, 180, 95, 0.75);
+}
+
+.intake-delivered-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(111, 207, 151, 0.35);
+  background: rgba(111, 207, 151, 0.08);
+  font-size: 10px;
+  color: #9be8bc;
+}
+
+.intake-delivered-strip span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.master-intake-handoffs {
+  flex: 0 1 auto;
+  max-height: 34%;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 10px 9px;
+  border-bottom: 1px solid var(--line-soft);
+  background: rgba(12, 18, 30, 0.72);
+}
+
+.master-intake-handoffs-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.master-intake-handoffs-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  color: #9bc5f7;
+  text-transform: uppercase;
+}
+
+.master-intake-handoffs-title em {
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: #6aa9f0;
+  color: #071321;
+  font-style: normal;
+  font-size: 8.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.master-handoff-card {
+  border: 1px solid #24344d;
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(16, 25, 40, 0.94), rgba(11, 16, 26, 0.94));
+  padding: 7px 9px;
+  margin-bottom: 6px;
+}
+
+.master-handoff-card:last-child {
+  margin-bottom: 0;
+}
+
+.master-handoff-card.is-queued {
+  border-color: rgba(106, 169, 240, 0.44);
+  box-shadow: inset 2px 0 0 #6aa9f0;
+}
+
+.master-handoff-card.mode-interrupt.is-queued {
+  border-color: rgba(224, 122, 139, 0.55);
+  box-shadow: inset 2px 0 0 #e07a8b;
+}
+
+.master-handoff-card.is-delivered {
+  border-color: rgba(111, 207, 151, 0.3);
+}
+
+.master-handoff-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.master-handoff-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 600;
+  border: 1px solid rgba(106, 169, 240, 0.42);
+  background: rgba(106, 169, 240, 0.14);
+  color: #a6cdf9;
+}
+
+.master-handoff-pill.is-delivered {
+  border-color: rgba(111, 207, 151, 0.45);
+  background: rgba(111, 207, 151, 0.12);
+  color: #8ee2b2;
+}
+
+.master-handoff-pill.is-failed,
+.master-handoff-pill.is-cancelled {
+  border-color: rgba(224, 122, 139, 0.42);
+  background: rgba(224, 122, 139, 0.12);
+  color: #f2a2af;
+}
+
+.master-handoff-source {
+  flex: 1;
+  min-width: 0;
+  font-size: 9.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.master-handoff-time {
+  flex: 0 0 auto;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: var(--dim);
+}
+
+.master-handoff-title {
+  margin: 5px 0 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #e3ecf8;
+  overflow-wrap: anywhere;
+}
+
+.master-handoff-summary {
+  margin: 3px 0 0;
+  font-size: 10px;
+  line-height: 1.45;
+  color: #9fb2cc;
+  overflow-wrap: anywhere;
+}
+
+.master-handoff-foot {
+  margin-top: 6px;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.master-handoff-details {
+  flex: 1;
+  min-width: 0;
+}
+
+.master-handoff-details summary {
+  cursor: pointer;
+  font-size: 9px;
+  color: var(--dim);
+  user-select: none;
+}
+
+.master-handoff-details summary:hover {
+  color: var(--muted);
+}
+
+.master-handoff-spec {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #212e42;
+  background: #070b12;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 9.5px;
+  color: #b5c6dc;
+}
+
+.master-handoff-spec span {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  color: var(--dim);
+  margin-bottom: 2px;
+}
+
+.master-handoff-spec p {
+  margin: 0;
+  line-height: 1.45;
+}
+
+.master-handoff-spec ul {
+  margin: 0;
+  padding-left: 14px;
+  line-height: 1.45;
+}
+
+.master-handoff-actions {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
 }

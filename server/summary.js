@@ -119,8 +119,8 @@ function mark(conv, patch) {
 async function run(convId, { broadcast } = {}) {
   const found = store.findConversation(convId);
   if (!found) return { ok: false, error: isEnglish() ? 'Chat not found' : '对话不存在' };
-  // Bash 终端与全局主 Chat 不绑定单个任务卡，跳过自动总结。
-  if (found.isMaster || found.conv.cliType === 'shell') return { ok: false, skipped: true };
+  // Bash 终端、全局主 Chat 与入口澄清 Agent 不绑定单个任务卡，跳过自动总结。
+  if (found.isMaster || found.isIntake || found.conv.cliType === 'shell') return { ok: false, skipped: true };
   const { node, conv } = found;
   const sessionId = conv.sessionId;
   const provider = registry.get(conv.cliType);
@@ -222,7 +222,7 @@ function ptyCwd(node) {
 
 function schedule(convId, { broadcast, delay = 1400 } = {}) {
   const found = store.findConversation(convId);
-  if (found && (found.isMaster || found.conv.cliType === 'shell')) return { ok: false, skipped: true };
+  if (found && (found.isMaster || found.isIntake || found.conv.cliType === 'shell')) return { ok: false, skipped: true };
   if (jobs.has(convId)) return false;
   jobs.set(convId, true);
   setTimeout(async () => {

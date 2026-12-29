@@ -55,6 +55,7 @@ const HELP = `DevAtlas Global Master Chat CLI (SuperAgent Router)
 
 Usage:
   master-ctl.js overview
+  master-ctl.js intake-queue
   master-ctl.js dispatches [--status active|completed|failed|all]
   master-ctl.js dispatch-detail <dispatchId>
   master-ctl.js worker-output <convId>
@@ -234,6 +235,14 @@ async function main() {
     } else {
       process.stdout.write(`${res.text || ''}\n`);
     }
+    return res.ok ? 0 : 1;
+  }
+
+  if (command === 'intake-queue') {
+    const res = await request('GET', '/api/intake/handoffs');
+    process.stdout.write(
+      `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+    );
     return res.ok ? 0 : 1;
   }
 

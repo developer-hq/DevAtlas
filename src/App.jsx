@@ -41,9 +41,9 @@ const ROADMAP_OPEN_KEY = 'devatlas.roadmap.open';
 const ROADMAP_HEIGHT_KEY = 'devatlas.roadmap.height';
 const INSPECTOR_TAB_KEY = 'devatlas.inspector.tab';
 const INSPECTOR_WIDTH_KEY = 'devatlas.inspector.width';
-const INSPECTOR_MIN_WIDTH = 340;
-const INSPECTOR_MAX_WIDTH = 760;
-const INSPECTOR_DEFAULT_WIDTH = 420;
+const INSPECTOR_MIN_WIDTH = 420;
+const INSPECTOR_MAX_WIDTH = 960;
+const INSPECTOR_DEFAULT_WIDTH = 580;
 
 function clampInspectorWidth(value) {
   const number = Number(value);
@@ -227,11 +227,14 @@ export default function App() {
   // 右侧栏：主 Chat / 详情 双标签 + 可拖拽宽度（localStorage 持久化）。
   const [rightTab, setRightTab] = useState(readInspectorTab);
   const [inspectorWidth, setInspectorWidth] = useState(readInspectorWidth);
-  // 全局主 Chat：人类审批队列、SuperAgent 分控派发队列与启停忙碌状态。
+  // 全局主 Chat & Tier-1 入口澄清 Agent：人类审批队列、SuperAgent 派发队列、入口递交队列与选中项。
   const [masterApprovals, setMasterApprovals] = useState([]);
   const [masterDispatches, setMasterDispatches] = useState([]);
+  const [intakeHandoffs, setIntakeHandoffs] = useState([]);
+  const [selectedMasterAgentId, setSelectedMasterAgentId] = useState('master-chat');
   const [masterBusy, setMasterBusy] = useState(false);
   const [masterEpoch, setMasterEpoch] = useState(0);
+  const [intakeEpochs, setIntakeEpochs] = useState({});
   const [todoOpen, setTodoOpen] = useState(() => {
     try {
       return localStorage.getItem('devatlas.todo.open') !== '0';
@@ -346,6 +349,7 @@ export default function App() {
         wsInfo,
         masterInfo,
         dispatchInfo,
+        intakeHandoffInfo,
       ] = await Promise.all([
           api.getState(),
           api.getClaude(),
@@ -365,6 +369,8 @@ export default function App() {
           api.getMasterApprovals().catch(() => null),
           // SuperAgent 主控 -> 分控自动派发任务列表。
           api.getMasterDispatches().catch(() => null),
+          // Tier-1 入口需求澄清 Agent 递交队列。
+          api.getIntakeHandoffs().catch(() => null),
         ]);
       setState(next);
       setClaude(info);
@@ -377,6 +383,11 @@ export default function App() {
         setMasterDispatches(dispatchInfo.dispatches);
       } else if (Array.isArray(next?.dispatches)) {
         setMasterDispatches(next.dispatches);
+      }
+      if (intakeHandoffInfo && Array.isArray(intakeHandoffInfo.handoffs)) {
+        setIntakeHandoffs(intakeHandoffInfo.handoffs);
+      } else if (Array.isArray(next?.intakeHandoffs)) {
+        setIntakeHandoffs(next.intakeHandoffs);
       }
       if (skillsInfo && skillsInfo.ok) setSkillCatalog(skillsInfo);
       if (wsInfo && Array.isArray(wsInfo.workspaces)) setWorkspaceData(wsInfo);
@@ -591,7 +602,9 @@ export default function App() {
       if (nextState) {
         setState(nextState);
         if (Array.isArray(nextState.timelineRuns)) setTimelineRuns(nextState.timelineRuns);
+        if (Array.isArray(nextState.intakeHandoffs)) setIntakeHandoffs(nextState.intakeHandoffs);
       }
+      setSelectedMasterAgentId('master-chat');
       setSelectedNodeId(null);
       setActiveConvId(null);
       setDockOpen(false);
@@ -738,6 +751,9 @@ export default function App() {
           });
           if (Array.isArray(message.state.timelineRuns)) setTimelineRuns(message.state.timelineRuns);
           if (Array.isArray(message.state.dispatches)) setMasterDispatches(message.state.dispatches);
+          if (Array.isArray(message.state.intakeHandoffs)) {
+            setIntakeHandoffs(message.state.intakeHandoffs);
+          }
         }
         if (message.type === 'workspace-switched') {
           applyWorkspaceSwitchRef.current({
@@ -761,7 +777,7 @@ export default function App() {
         if (message.type === 'status') {
           setState((previous) => {
             if (!previous) return previous;
-            // 主 Chat 是虚拟会话，不在 nodes[] 内，需要单独同步状态。
+            // 主 Chat 是虚拟会话，不在 nodes[] 内，需要单独同步状态（保持 previous.nodes 引用不变）。
             if (previous.masterChat && previous.masterChat.id === message.convId) {
               return {
                 ...previous,
@@ -778,6 +794,28 @@ export default function App() {
                 },
               };
             }
+            // Tier-1 入口 Agent 同为虚拟会话，同步状态时不触碰 previous.nodes。
+            if (
+              Array.isArray(previous.intakeChats) &&
+              previous.intakeChats.some((c) => c && c.id === message.convId)
+            ) {
+              return {
+                ...previous,
+                intakeChats: previous.intakeChats.map((c) =>
+                  c && c.id === message.convId
+                    ? {
+                        ...c,
+                        status: message.status,
+                        lastExitCode: message.exitCode ?? c.lastExitCode,
+                        startedAt: message.startedAt ?? c.startedAt,
+                        lastActiveAt: message.lastActiveAt ?? c.lastActiveAt,
+                        startedBefore:
+                          message.startedAt || isLive(message.status) ? true : c.startedBefore,
+                      }
+                    : c
+                ),
+              };
+            }
             return applyStatus(previous, message);
           });
         }
@@ -786,6 +824,9 @@ export default function App() {
         }
         if (message.type === 'master-dispatches' && Array.isArray(message.dispatches)) {
           setMasterDispatches(message.dispatches);
+        }
+        if (message.type === 'intake-handoffs' && Array.isArray(message.handoffs)) {
+          setIntakeHandoffs(message.handoffs);
         }
         if (message.type === 'notice') notify(message.message, message.level === 'info' ? 'info' : 'error');
         if (message.type === 'conv-handoff' && message.convId) {
@@ -1229,6 +1270,193 @@ export default function App() {
     }
   }, [notify]);
 
+  // ---------------- Tier-1 Intake Agents (Grill-Me -> Master) ----------------
+  const createIntake = useCallback(
+    async (opts = {}) => {
+      if (masterBusy) return null;
+      setInspectorOpen(true);
+      changeRightTab('master');
+      setMasterBusy(true);
+      try {
+        const defaultAiCli =
+          selectedCli && selectedCli !== 'shell'
+            ? selectedCli
+            : state?.masterChat?.cliType && state.masterChat.cliType !== 'shell'
+              ? state.masterChat.cliType
+              : 'claude';
+        const res = await api.createIntakeChat({
+          cliType: opts.cliType || defaultAiCli,
+          deliveryMode: opts.deliveryMode || 'wait_master',
+          ...(opts.title ? { title: opts.title } : {}),
+        });
+        const created = res?.intake;
+        if (created?.id) {
+          setSelectedMasterAgentId(created.id);
+          if (opts.autoStart !== false) {
+            try {
+              await api.startConversation(created.id, 112, 32);
+              setIntakeEpochs((prev) => ({ ...prev, [created.id]: (prev[created.id] || 0) + 1 }));
+            } catch (startErr) {
+              if (/未找到.*CLI|not found.*CLI/i.test(startErr?.message || '')) {
+                setCliSetupOpen(true);
+              }
+            }
+          }
+        }
+        return created || null;
+      } catch (error) {
+        notify(error.message);
+        return null;
+      } finally {
+        setMasterBusy(false);
+      }
+    },
+    [changeRightTab, masterBusy, notify, selectedCli, state?.masterChat?.cliType]
+  );
+
+  const updateIntake = useCallback(
+    async (id, patch) => {
+      if (!id) return null;
+      try {
+        const res = await api.updateIntakeChat(id, patch);
+        if (patch?.deliveryMode) {
+          notify(tGlobal('intake.modeUpdatedToast'), 'ok');
+        } else if (patch?.cliType) {
+          notify(tGlobal('intake.cliUpdatedToast'), 'ok');
+        }
+        return res?.intake || null;
+      } catch (error) {
+        notify(error.message);
+        return null;
+      }
+    },
+    [notify]
+  );
+
+  const deleteIntake = useCallback(
+    async (id) => {
+      if (!id) return;
+      try {
+        await api.deleteIntakeChat(id);
+        setSelectedMasterAgentId((prev) => (prev === id ? masterId : prev));
+        notify(tGlobal('intake.deletedToast'), 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [masterId, notify]
+  );
+
+  const startIntake = useCallback(
+    async (id) => {
+      if (!id || masterBusy) return;
+      setMasterBusy(true);
+      try {
+        await api.startConversation(id, 112, 32);
+        setIntakeEpochs((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
+      } catch (error) {
+        notify(error.message);
+        if (/未找到.*CLI|not found.*CLI/i.test(error?.message || '')) setCliSetupOpen(true);
+      } finally {
+        setMasterBusy(false);
+      }
+    },
+    [masterBusy, notify]
+  );
+
+  const restartIntake = useCallback(
+    async (id) => {
+      if (!id || masterBusy) return;
+      setMasterBusy(true);
+      try {
+        await api.restartConversation(id, 112, 32);
+        setIntakeEpochs((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setMasterBusy(false);
+      }
+    },
+    [masterBusy, notify]
+  );
+
+  const stopIntake = useCallback(
+    async (id) => {
+      if (!id || masterBusy) return;
+      setMasterBusy(true);
+      try {
+        await api.stopConversation(id);
+        notify(tGlobal('intake.stoppedToast'), 'info');
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setMasterBusy(false);
+      }
+    },
+    [masterBusy, notify]
+  );
+
+  const resetIntake = useCallback(
+    async (id) => {
+      if (!id || masterBusy) return;
+      if (!(await confirmDialog(tGlobal('intake.resetConfirm')))) return;
+      setMasterBusy(true);
+      try {
+        await api.resetConversation(id);
+        setIntakeEpochs((prev) => ({ ...prev, [id]: (prev[id] || 0) + 1 }));
+        notify(tGlobal('intake.resetDone'), 'ok');
+      } catch (error) {
+        notify(error.message);
+      } finally {
+        setMasterBusy(false);
+      }
+    },
+    [masterBusy, notify]
+  );
+
+  const deliverIntakeHandoff = useCallback(
+    async (id, forceInterrupt = false) => {
+      try {
+        const res = await api.deliverIntakeHandoff(id, forceInterrupt);
+        if (res?.ok) {
+          notify(
+            forceInterrupt
+              ? tGlobal('intake.interruptedDeliveredToast')
+              : tGlobal('intake.deliveredToast'),
+            'ok'
+          );
+        }
+        return res;
+      } catch (error) {
+        notify(error.message);
+        return null;
+      }
+    },
+    [notify]
+  );
+
+  const cancelIntakeHandoff = useCallback(
+    async (id, reason = '') => {
+      try {
+        await api.cancelIntakeHandoff(id, reason);
+        notify(tGlobal('intake.cancelledToast'), 'ok');
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const clearIntakeHandoffs = useCallback(async () => {
+    try {
+      const res = await api.clearIntakeHandoffs();
+      if (Array.isArray(res?.handoffs)) setIntakeHandoffs(res.handoffs);
+      notify(tGlobal('intake.clearedToast'), 'ok');
+    } catch (error) {
+      notify(error.message);
+    }
+  }, [notify]);
+
   // 侧边栏关闭时收到新的待批准动作：用 toast 提醒，避免主 Chat 阻塞无人知晓。
   const pendingMasterCount = useMemo(
     () =>
@@ -1360,6 +1588,19 @@ export default function App() {
       if (item.convId === masterId || item.nodeId === '__master__') {
         setInspectorOpen(true);
         changeRightTab('master');
+        setSelectedMasterAgentId(masterId);
+        if (!item.read) markNotifRead(item.id);
+        setPreviewNotif(null);
+        return;
+      }
+      if (
+        item.nodeId === '__intake__' ||
+        (Array.isArray(state?.intakeChats) &&
+          state.intakeChats.some((c) => c && c.id === item.convId))
+      ) {
+        setInspectorOpen(true);
+        changeRightTab('master');
+        setSelectedMasterAgentId(item.convId);
         if (!item.read) markNotifRead(item.id);
         setPreviewNotif(null);
         return;
@@ -2597,8 +2838,13 @@ export default function App() {
             masterChat={state.masterChat}
             masterApprovals={masterApprovals}
             masterDispatches={masterDispatches}
+            intakeChats={state.intakeChats || []}
+            intakeHandoffs={intakeHandoffs}
+            selectedMasterAgentId={selectedMasterAgentId}
+            onSelectMasterAgent={setSelectedMasterAgentId}
             masterBusy={masterBusy}
             masterEpoch={masterEpoch}
+            intakeEpochs={intakeEpochs}
             onStartMaster={startMaster}
             onRestartMaster={restartMaster}
             onStopMaster={stopMaster}
@@ -2610,6 +2856,16 @@ export default function App() {
             onCancelMasterDispatch={cancelMasterDispatch}
             onRetryMasterDispatch={retryMasterDispatch}
             onClearMasterDispatches={clearMasterDispatches}
+            onCreateIntake={createIntake}
+            onUpdateIntake={updateIntake}
+            onDeleteIntake={deleteIntake}
+            onStartIntake={startIntake}
+            onRestartIntake={restartIntake}
+            onStopIntake={stopIntake}
+            onResetIntake={resetIntake}
+            onDeliverIntakeHandoff={deliverIntakeHandoff}
+            onCancelIntakeHandoff={cancelIntakeHandoff}
+            onClearIntakeHandoffs={clearIntakeHandoffs}
             onNotify={notify}
           />
         )}

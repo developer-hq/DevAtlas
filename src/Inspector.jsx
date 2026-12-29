@@ -84,8 +84,13 @@ export default function Inspector({
   masterChat,
   masterApprovals,
   masterDispatches,
+  intakeChats,
+  intakeHandoffs,
+  selectedMasterAgentId,
+  onSelectMasterAgent,
   masterBusy,
   masterEpoch,
+  intakeEpochs,
   onStartMaster,
   onRestartMaster,
   onStopMaster,
@@ -97,6 +102,16 @@ export default function Inspector({
   onCancelMasterDispatch,
   onRetryMasterDispatch,
   onClearMasterDispatches,
+  onCreateIntake,
+  onUpdateIntake,
+  onDeleteIntake,
+  onStartIntake,
+  onRestartIntake,
+  onStopIntake,
+  onResetIntake,
+  onDeliverIntakeHandoff,
+  onCancelIntakeHandoff,
+  onClearIntakeHandoffs,
   onNotify,
 }) {
   const { t, isEn, lang } = useI18n();
@@ -144,7 +159,7 @@ export default function Inspector({
     0
   );
 
-  const sidebarWidth = Number(width) > 0 ? Math.max(340, Math.min(760, Math.round(width))) : 420;
+  const sidebarWidth = Number(width) > 0 ? Math.max(420, Math.min(960, Math.round(width))) : 580;
   const masterInfo = masterChat || state.masterChat || null;
   const masterLive = isLive(masterInfo?.status);
   const masterMeta = statusMeta(masterInfo?.status || 'idle', lang);
@@ -156,8 +171,11 @@ export default function Inspector({
       item &&
       ['waiting_deps', 'queued', 'starting', 'running', 'awaiting_human'].includes(item.status)
   ).length;
+  const queuedIntakeCount = (Array.isArray(intakeHandoffs) ? intakeHandoffs : []).filter(
+    (item) => item && (item.status === 'queued' || item.status === 'delivering')
+  ).length;
 
-  // Drag the left edge to resize the sidebar (340px – 760px, persisted by App).
+  // Drag the left edge to resize the sidebar (420px – 960px, persisted by App).
   const startResize = (event) => {
     if (!onResizeWidth) return;
     event.preventDefault();
@@ -166,8 +184,8 @@ export default function Inspector({
     document.body.classList.add('is-resizing-inspector');
     const onMove = (moveEvent) => {
       const next = Math.max(
-        340,
-        Math.min(760, Math.round(startWidth + (startX - moveEvent.clientX)))
+        420,
+        Math.min(960, Math.round(startWidth + (startX - moveEvent.clientX)))
       );
       onResizeWidth(next);
     };
@@ -220,6 +238,11 @@ export default function Inspector({
               {activeDispatchCount}
             </span>
           )}
+          {pendingMasterCount === 0 && activeDispatchCount === 0 && queuedIntakeCount > 0 && (
+            <span className="inspector-tab-badge inspector-tab-badge--intake">
+              {queuedIntakeCount}
+            </span>
+          )}
         </button>
         <button
           type="button"
@@ -241,9 +264,14 @@ export default function Inspector({
           masterChat={masterInfo}
           approvals={masterApprovals}
           dispatches={masterDispatches}
+          intakeChats={intakeChats}
+          intakeHandoffs={intakeHandoffs}
+          selectedAgentId={selectedMasterAgentId}
+          onSelectAgent={onSelectMasterAgent}
           clis={clis}
           busy={masterBusy}
           epoch={masterEpoch}
+          intakeEpochs={intakeEpochs}
           onStart={onStartMaster}
           onRestart={onRestartMaster}
           onStop={onStopMaster}
@@ -258,6 +286,16 @@ export default function Inspector({
           onCancelDispatch={onCancelMasterDispatch}
           onRetryDispatch={onRetryMasterDispatch}
           onClearDispatches={onClearMasterDispatches}
+          onCreateIntake={onCreateIntake}
+          onUpdateIntake={onUpdateIntake}
+          onDeleteIntake={onDeleteIntake}
+          onStartIntake={onStartIntake}
+          onRestartIntake={onRestartIntake}
+          onStopIntake={onStopIntake}
+          onResetIntake={onResetIntake}
+          onDeliverIntakeHandoff={onDeliverIntakeHandoff}
+          onCancelIntakeHandoff={onCancelIntakeHandoff}
+          onClearIntakeHandoffs={onClearIntakeHandoffs}
           onOpenConv={onOpenConv}
           onNotify={onNotify}
         />

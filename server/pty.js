@@ -6,7 +6,13 @@ const store = require('./store');
 const workdoc = require('./workdoc');
 const images = require('./images');
 const { registry } = require('./cli/registry');
-const { buildContext, buildMinimalContext, buildMasterContext, writeSnapshot } = require('./context');
+const {
+  buildContext,
+  buildMinimalContext,
+  buildMasterContext,
+  buildIntakeContext,
+  writeSnapshot,
+} = require('./context');
 
 const MAX_BUFFER = 900 * 1024;
 const MAX_LOG_BYTES = 24 * 1024 * 1024;
@@ -226,7 +232,7 @@ function createManager({
     if (!found) throw new Error('对话不存在');
     if (sessions.has(convId)) return { status: sessions.get(convId).status, reused: true };
 
-    const { node, conv, isMaster } = found;
+    const { node, conv, isMaster, isIntake } = found;
     const settings = store.get().settings;
     // 全局主 Chat 开启人类审批时，强制关闭跳过权限，让 CLI 本身也走人工确认。
     const effectiveSettings =
@@ -259,6 +265,12 @@ function createManager({
       // 全局主 Chat：注入权威的全局主控提示词，不写任务组工作文档。
       if (provider.isAiCli !== false) {
         contextText = buildMasterContext(conv);
+        snapshotFile = writeSnapshot(convId, contextText);
+      }
+    } else if (isIntake) {
+      // 入口需求澄清 Agent（Tier 1 · Grill-Me）：注入需求澄清与递交主控的系统提示词。
+      if (provider.isAiCli !== false) {
+        contextText = buildIntakeContext(conv);
         snapshotFile = writeSnapshot(convId, contextText);
       }
     } else if (provider.isAiCli !== false) {
@@ -298,6 +310,10 @@ function createManager({
         conv.autoDispatch !== false ? '1' : '0';
       spec.env.DEVATLAS_MASTER_AUTO_REPORT =
         conv.autoReport !== false ? '1' : '0';
+    } else if (isIntake) {
+      if (!spec.env || typeof spec.env !== 'object') spec.env = { ...process.env };
+      spec.env.DEVATLAS_INTAKE_CHAT = '1';
+      spec.env.DEVATLAS_INTAKE_ID = conv.id;
     }
 
     const cols = Math.max(20, Math.min(400, Number(options.cols) || 108));

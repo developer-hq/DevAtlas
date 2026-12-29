@@ -291,4 +291,25 @@ export const api = {
     request(`/api/master/dispatches/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
   clearMasterDispatches: () =>
     request('/api/master/dispatches/clear', { method: 'POST' }),
+  // Tier-1 入口需求澄清 Agent（Grill-Me Intake -> Master）
+  listIntakeChats: () => request('/api/intake/chats'),
+  createIntakeChat: (payload = {}) =>
+    request('/api/intake/chats', { method: 'POST', body: payload }),
+  updateIntakeChat: (id, payload) =>
+    request(`/api/intake/chats/${encodeURIComponent(id)}`, { method: 'PATCH', body: payload }),
+  deleteIntakeChat: (id) =>
+    request(`/api/intake/chats/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getIntakeHandoffs: (intakeId = '') =>
+    request(`/api/intake/handoffs${intakeId ? `?intakeId=${encodeURIComponent(intakeId)}` : ''}`),
+  deliverIntakeHandoff: (id, forceInterrupt = false) =>
+    request(`/api/intake/handoffs/${encodeURIComponent(id)}/deliver`, {
+      method: 'POST',
+      body: { forceInterrupt },
+    }),
+  cancelIntakeHandoff: (id, reason = '') =>
+    request(`/api/intake/handoffs/${encodeURIComponent(id)}/cancel`, {
+      method: 'POST',
+      body: { reason },
+    }),
+  clearIntakeHandoffs: () => request('/api/intake/handoffs/clear', { method: 'POST' }),
 };

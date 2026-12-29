@@ -108,7 +108,16 @@ function isEnglish() {
 
 const MASTER_CONV_ID = 'master-chat';
 const MASTER_NODE_ID = '__master__';
+const INTAKE_NODE_ID = '__intake__';
 const LIVE_CONV_STATUSES = ['running', 'starting', 'waiting', 'stopping'];
+
+// ---------------- 入口 Agent（Tier 1: Grill-Me 需求澄清 -> 主控） ----------------
+
+const MAX_INTAKE_CHATS = 30;
+const MAX_INTAKE_HANDOFFS = 80;
+const INTAKE_STAGES = ['interviewing', 'queued', 'delivered', 'completed'];
+const INTAKE_DELIVERY_MODES = ['wait_master', 'immediate', 'interrupt'];
+const INTAKE_HANDOFF_STATUSES = ['queued', 'delivering', 'delivered', 'cancelled', 'failed'];
 
 /**
  * 归一化 state.masterChat：主 Chat 是挂在工作区右侧栏的虚拟会话，
@@ -181,6 +190,119 @@ function getMasterChat() {
 
 function updateMasterChat(patch = {}) {
   return updateConversation(MASTER_CONV_ID, patch);
+}
+
+function buildVirtualIntakeNode(st, intake) {
+  return {
+    id: INTAKE_NODE_ID,
+    title: isEnglish() ? 'Requirement Intake Agent' : '入口需求澄清 Agent',
+    subtitle: 'INTAKE · GRILL-ME',
+    cwd: '',
+    workdoc: '',
+    skills: Array.isArray(st.project?.pinnedSkills) ? st.project.pinnedSkills : [],
+    conversations: intake ? [intake] : [],
+    isIntake: true,
+  };
+}
+
+function normalizeIntakeChat(raw, index = 1, settingsOverride = null) {
+  const source = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+  const settings =
+    settingsOverride && typeof settingsOverride === 'object'
+      ? settingsOverride
+      : (state && state.settings) || {};
+  const langSource = settingsOverride ? { settings } : state;
+  const en = getLanguage(langSource) === 'en';
+  const cliType = normalizeCliType(source.cliType || settings.defaultCli || 'claude');
+  let status =
+    typeof source.status === 'string' && source.status ? source.status : 'idle';
+  if (LIVE_CONV_STATUSES.includes(status)) status = 'stopped';
+  const existingSession =
+    typeof source.sessionId === 'string' ? source.sessionId.trim() : '';
+  const explicitTitle = typeof source.title === 'string' ? source.title.trim() : '';
+  const fallbackTitle = en ? `Intake ${index}` : `入口需求 ${index}`;
+  const title = explicitTitle || fallbackTitle;
+  const titleSource = ['manual', 'pending', 'prompt', 'auto'].includes(source.titleSource)
+    ? source.titleSource
+    : explicitTitle && !/^(入口需求|intake)\s*\d+$/i.test(explicitTitle)
+      ? 'manual'
+      : 'pending';
+  return {
+    id:
+      typeof source.id === 'string' && source.id.trim()
+        ? source.id.trim()
+        : `intake-${crypto.randomBytes(4).toString('hex')}`,
+    isIntake: true,
+    title: title.slice(0, 80),
+    titleSource,
+    cliType,
+    sessionId: existingSession || (cliType === 'claude' ? crypto.randomUUID() : ''),
+    status,
+    startedBefore: Boolean(source.startedBefore),
+    lastExitCode: source.lastExitCode ?? null,
+    stage: INTAKE_STAGES.includes(source.stage) ? source.stage : 'interviewing',
+    deliveryMode: INTAKE_DELIVERY_MODES.includes(source.deliveryMode)
+      ? source.deliveryMode
+      : 'wait_master',
+    activeHandoffId:
+      typeof source.activeHandoffId === 'string' && source.activeHandoffId.trim()
+        ? source.activeHandoffId.trim()
+        : null,
+    createdAt: normalizeIsoOrNull(source.createdAt) || new Date().toISOString(),
+    lastActiveAt: normalizeIsoOrNull(source.lastActiveAt),
+    startedAt: normalizeIsoOrNull(source.startedAt),
+    firstPrompt: typeof source.firstPrompt === 'string' ? source.firstPrompt : '',
+    firstMessage: typeof source.firstMessage === 'string' ? source.firstMessage : '',
+    firstMessageSource: ['transcript', 'prompt'].includes(source.firstMessageSource)
+      ? source.firstMessageSource
+      : '',
+    firstMessageAt: normalizeIsoOrNull(source.firstMessageAt),
+  };
+}
+
+function normalizeIntakeHandoff(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const id = typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : crypto.randomUUID();
+  let status = INTAKE_HANDOFF_STATUSES.includes(raw.status) ? raw.status : 'queued';
+  if (status === 'delivering') status = 'queued';
+  return {
+    id,
+    token:
+      typeof raw.token === 'string' && raw.token.trim()
+        ? raw.token.trim()
+        : `DevAtlas-Intake:I-${crypto.randomBytes(4).toString('hex')}`,
+    intakeId: typeof raw.intakeId === 'string' ? raw.intakeId.trim() : '',
+    intakeTitle: clampText(raw.intakeTitle, 100),
+    title: clampText(raw.title, 140),
+    summary: clampText(raw.summary, 400),
+    goal: clampText(raw.goal, 2000),
+    scope: clampText(raw.scope, 2000),
+    decisions: Array.isArray(raw.decisions)
+      ? raw.decisions.map((item) => clampText(item, 400)).filter(Boolean).slice(0, 20)
+      : [],
+    boundaries: Array.isArray(raw.boundaries)
+      ? raw.boundaries.map((item) => clampText(item, 400)).filter(Boolean).slice(0, 20)
+      : [],
+    acceptance: clampText(raw.acceptance, 2000),
+    suggestedNodes: Array.isArray(raw.suggestedNodes)
+      ? raw.suggestedNodes.map((item) => clampText(item, 120)).filter(Boolean).slice(0, 12)
+      : [],
+    mode: INTAKE_DELIVERY_MODES.includes(raw.mode) ? raw.mode : 'wait_master',
+    priority: raw.priority === 'urgent' ? 'urgent' : 'normal',
+    status,
+    specFile: typeof raw.specFile === 'string' ? raw.specFile : '',
+    error: clampText(raw.error, 400),
+    createdAt: normalizeIsoOrNull(raw.createdAt) || new Date().toISOString(),
+    deliveredAt: normalizeIsoOrNull(raw.deliveredAt),
+  };
+}
+
+function capIntakeHandoffs(list) {
+  if (!Array.isArray(list)) return [];
+  const sorted = list
+    .slice()
+    .sort((a, b) => (Date.parse(b.createdAt) || 0) - (Date.parse(a.createdAt) || 0));
+  return sorted.length > MAX_INTAKE_HANDOFFS ? sorted.slice(0, MAX_INTAKE_HANDOFFS) : sorted;
 }
 
 
@@ -586,6 +708,14 @@ function normalize(raw) {
     nodes: sanitizeCanvasNodes(rawCanvas.nodes),
   };
   next.masterChat = defaultMasterChat(next.masterChat, next.settings);
+  const rawIntakes = Array.isArray(next.intakeChats) ? next.intakeChats : [];
+  next.intakeChats = rawIntakes
+    .slice(0, MAX_INTAKE_CHATS)
+    .map((item, idx) => normalizeIntakeChat(item, idx + 1, next.settings));
+  const rawHandoffs = Array.isArray(next.intakeHandoffs) ? next.intakeHandoffs : [];
+  next.intakeHandoffs = capIntakeHandoffs(
+    rawHandoffs.map((item) => normalizeIntakeHandoff(item)).filter(Boolean)
+  );
   return next;
 }
 
@@ -708,6 +838,12 @@ function findConversation(convId) {
   }
   if (st.masterChat && convId === st.masterChat.id) {
     return { node: buildVirtualMasterNode(st), conv: st.masterChat, isMaster: true };
+  }
+  if (Array.isArray(st.intakeChats)) {
+    const intake = st.intakeChats.find((item) => item && item.id === convId);
+    if (intake) {
+      return { node: buildVirtualIntakeNode(st, intake), conv: intake, isIntake: true };
+    }
   }
   for (const node of st.nodes) {
     const conv = node.conversations.find((item) => item.id === convId);
@@ -907,6 +1043,9 @@ function updateConversation(convId, patch) {
     'requireApproval',
     'autoDispatch',
     'autoReport',
+    'stage',
+    'deliveryMode',
+    'activeHandoffId',
   ];
   for (const key of allowed) {
     if (patch[key] !== undefined) {
@@ -914,6 +1053,13 @@ function updateConversation(convId, patch) {
         conv.sessionId = typeof patch.sessionId === 'string' ? patch.sessionId.trim() : '';
       } else if (key === 'requireApproval' || key === 'autoDispatch' || key === 'autoReport') {
         conv[key] = patch[key] !== false;
+      } else if (key === 'stage') {
+        if (INTAKE_STAGES.includes(patch[key])) conv.stage = patch[key];
+      } else if (key === 'deliveryMode') {
+        if (INTAKE_DELIVERY_MODES.includes(patch[key])) conv.deliveryMode = patch[key];
+      } else if (key === 'activeHandoffId') {
+        conv.activeHandoffId =
+          typeof patch[key] === 'string' && patch[key].trim() ? patch[key].trim() : null;
       } else {
         conv[key] = key === 'windowMode' && patch[key] !== 'multi' ? 'single' : patch[key];
       }
@@ -921,8 +1067,8 @@ function updateConversation(convId, patch) {
   }
   if (patch.cliType !== undefined && isValidCliType(patch.cliType)) {
     const nextCli = normalizeCliType(patch.cliType);
-    // 全局主 Chat 是虚拟会话，允许随时切换 CLI（切换后旧 sessionId 立即失效）。
-    const canSwitch = !conv.startedBefore || conv.id === MASTER_CONV_ID;
+    // 全局主 Chat 与入口 Agent 允许随时切换 CLI（切换后旧 sessionId 立即失效）。
+    const canSwitch = !conv.startedBefore || conv.id === MASTER_CONV_ID || Boolean(conv.isIntake);
     if (canSwitch) {
       const changed = conv.cliType !== nextCli;
       conv.cliType = nextCli;
@@ -1207,6 +1353,14 @@ function claimedSessionIds(cliType, excludeConvId = '') {
       typeof master.sessionId === 'string' ? master.sessionId.trim() : '';
     if (masterSession && normalizeCliType(master.cliType) === target) {
       claimed.add(masterSession);
+    }
+  }
+  for (const intake of get().intakeChats || []) {
+    if (!intake || (excludeConvId && intake.id === excludeConvId)) continue;
+    const intakeSession =
+      typeof intake.sessionId === 'string' ? intake.sessionId.trim() : '';
+    if (intakeSession && normalizeCliType(intake.cliType) === target) {
+      claimed.add(intakeSession);
     }
   }
   return claimed;
@@ -1573,13 +1727,131 @@ function clearFinishedDispatches() {
   return current.dispatches;
 }
 
+// ---------------- 入口 Agent（Intake）与需求递交队列 CRUD ----------------
+
+function listIntakeChats() {
+  const current = get();
+  if (!Array.isArray(current.intakeChats)) current.intakeChats = [];
+  return current.intakeChats;
+}
+
+function findIntakeChat(id) {
+  const value = String(id == null ? '' : id).trim();
+  if (!value) return null;
+  return listIntakeChats().find((item) => item && item.id === value) || null;
+}
+
+function addIntakeChat(options = {}) {
+  const current = get();
+  if (!Array.isArray(current.intakeChats)) current.intakeChats = [];
+  if (current.intakeChats.length >= MAX_INTAKE_CHATS) return null;
+  const index = current.intakeChats.length + 1;
+  const defaultCli =
+    options.cliType || current.masterChat?.cliType || current.settings?.defaultCli || 'claude';
+  const intake = normalizeIntakeChat(
+    {
+      title: options.title,
+      cliType: defaultCli,
+      deliveryMode: options.deliveryMode || 'wait_master',
+    },
+    index,
+    current.settings
+  );
+  current.intakeChats.push(intake);
+  saveSoon();
+  return intake;
+}
+
+function updateIntakeChat(id, patch = {}) {
+  const found = findIntakeChat(id);
+  if (!found) return null;
+  return updateConversation(found.id, patch);
+}
+
+function deleteIntakeChat(id) {
+  const current = get();
+  const value = String(id == null ? '' : id).trim();
+  if (!value || !Array.isArray(current.intakeChats)) return null;
+  const index = current.intakeChats.findIndex((item) => item && item.id === value);
+  if (index < 0) return null;
+  const [removed] = current.intakeChats.splice(index, 1);
+  saveSoon();
+  return removed;
+}
+
+function listIntakeHandoffs() {
+  const current = get();
+  if (!Array.isArray(current.intakeHandoffs)) current.intakeHandoffs = [];
+  return current.intakeHandoffs;
+}
+
+function findIntakeHandoff(id) {
+  const value = String(id == null ? '' : id).trim();
+  if (!value) return null;
+  return listIntakeHandoffs().find((item) => item && item.id === value) || null;
+}
+
+function addIntakeHandoff(data = {}) {
+  const current = get();
+  if (!Array.isArray(current.intakeHandoffs)) current.intakeHandoffs = [];
+  const item = normalizeIntakeHandoff(data);
+  if (!item) return null;
+  current.intakeHandoffs.unshift(item);
+  current.intakeHandoffs = capIntakeHandoffs(current.intakeHandoffs);
+  saveSoon();
+  return findIntakeHandoff(item.id);
+}
+
+function updateIntakeHandoff(id, patch = {}) {
+  const item = findIntakeHandoff(id);
+  if (!item || !patch || typeof patch !== 'object') return null;
+  if (patch.status !== undefined && INTAKE_HANDOFF_STATUSES.includes(patch.status)) {
+    item.status = patch.status;
+  }
+  if (patch.mode !== undefined && INTAKE_DELIVERY_MODES.includes(patch.mode)) {
+    item.mode = patch.mode;
+  }
+  if (patch.priority !== undefined) {
+    item.priority = patch.priority === 'urgent' ? 'urgent' : 'normal';
+  }
+  if (patch.specFile !== undefined) item.specFile = String(patch.specFile || '');
+  if (patch.error !== undefined) item.error = clampText(patch.error, 400);
+  if (patch.deliveredAt !== undefined) item.deliveredAt = normalizeIsoOrNull(patch.deliveredAt);
+  saveSoon();
+  return item;
+}
+
+function clearFinishedIntakeHandoffs() {
+  const current = get();
+  const list = Array.isArray(current.intakeHandoffs) ? current.intakeHandoffs : [];
+  current.intakeHandoffs = list.filter(
+    (item) => item && (item.status === 'queued' || item.status === 'delivering')
+  );
+  saveSoon();
+  return current.intakeHandoffs;
+}
+
 module.exports = {
   MAX_TIMELINE_RUNS,
   MASTER_CONV_ID,
   MASTER_NODE_ID,
+  INTAKE_NODE_ID,
+  INTAKE_STAGES,
+  INTAKE_DELIVERY_MODES,
+  INTAKE_HANDOFF_STATUSES,
   defaultMasterChat,
   getMasterChat,
   updateMasterChat,
+  listIntakeChats,
+  findIntakeChat,
+  addIntakeChat,
+  updateIntakeChat,
+  deleteIntakeChat,
+  listIntakeHandoffs,
+  findIntakeHandoff,
+  addIntakeHandoff,
+  updateIntakeHandoff,
+  clearFinishedIntakeHandoffs,
   getLanguage,
   normalizeLanguageSetting,
   ROOT,
