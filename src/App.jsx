@@ -1342,10 +1342,17 @@ export default function App() {
     [markNotifRead]
   );
 
-  // 直接跳转：子 CC 通知先打开父对话的多对话画布，让子 CLI 卡片立刻可见。
+  // 直接跳转：子 CC 通知先打开父对话的多对话画布，让子 CLI 卡片立刻可见；主 Chat 通知切到右侧栏主 Chat。
   const openConvFromNotification = useCallback(
     async (item) => {
       if (!item) return;
+      if (item.convId === masterId || item.nodeId === '__master__') {
+        setInspectorOpen(true);
+        changeRightTab('master');
+        if (!item.read) markNotifRead(item.id);
+        setPreviewNotif(null);
+        return;
+      }
       const found = findConversation(state, item.convId);
       const parentId = item.parentConvId || found?.conv?.parentConvId || null;
       if (parentId) {
@@ -1360,7 +1367,7 @@ export default function App() {
       if (!item.read) markNotifRead(item.id);
       setPreviewNotif(null);
     },
-    [markNotifRead, openConv, setConvMode, state]
+    [changeRightTab, markNotifRead, masterId, openConv, setConvMode, state]
   );
 
   // 通知全局快捷键：Alt+1..9 打开第 n 条通知，Alt+N 打开最新一条。

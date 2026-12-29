@@ -254,11 +254,25 @@ export default function Canvas({
 
   useEffect(() => {
     setNodes((previous) => {
-      const positions = new Map(previous.map((node) => [node.id, node.position]));
+      const prevMap = new Map(previous.map((node) => [node.id, node]));
       return (state.nodes || []).map((node) => {
+        const prev = prevMap.get(node.id);
         const built = buildNode(node);
-        if (positions.has(node.id)) built.position = positions.get(node.id);
-        return built;
+        if (!prev) return built;
+        const prevNode = prev.data?.node;
+        const serverMoved =
+          prevNode &&
+          (Number(prevNode.x) !== Number(node.x) || Number(prevNode.y) !== Number(node.y));
+        const position = prev.dragging || !serverMoved ? prev.position : built.position;
+        // @xyflow/react v12 resets node visibility to `hidden` and wipes handleBounds / MiniMap
+        // whenever `measured` is dropped on a controlled `setNodes` update, and rapid state
+        // broadcasts can prevent ResizeObserver from re-firing. Always preserve `prev.measured`.
+        return {
+          ...prev,
+          ...built,
+          position,
+          ...(prev.measured ? { measured: prev.measured } : {}),
+        };
       });
     });
   }, [buildNode, setNodes, state.nodes]);

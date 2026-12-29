@@ -695,6 +695,7 @@ function MultiConvWorkspaceInner({
           ) || NODE_H;
 
         return {
+          ...(existing || {}),
           id: conv.id,
           type: 'convTerminal',
           position,
@@ -704,6 +705,7 @@ function MultiConvWorkspaceInner({
           selected: existing?.selected ?? false,
           dragHandle: '.conv-node-head',
           data: buildNodeData(conv, node),
+          ...(existing?.measured ? { measured: existing.measured } : {}),
         };
       });
     });
