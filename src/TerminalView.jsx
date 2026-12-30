@@ -706,6 +706,15 @@ const TerminalView = React.forwardRef(function TerminalView(
     ];
     let pasteHandled = false;
     let lastPasteAt = 0;
+    let hasDraftInput = false;
+    let draftLines = 1;
+    let ctrlCClearedAt = 0;
+    const markDraftFromText = (text) => {
+      if (!text) return;
+      hasDraftInput = true;
+      const addedLines = (String(text).match(/\r?\n/g) || []).length;
+      draftLines = Math.min(12, Math.max(draftLines, 1) + addedLines);
+    };
     const markPasted = () => {
       const now = Date.now();
       if (now - lastPasteAt < 180) return false;
@@ -729,6 +738,7 @@ const TerminalView = React.forwardRef(function TerminalView(
             }
             if (res.text) {
               if (!markPasted()) return true;
+              markDraftFromText(res.text);
               term.focus();
               term.paste(res.text);
               return true;
@@ -779,6 +789,7 @@ const TerminalView = React.forwardRef(function TerminalView(
       if (foundImage) return true;
       const text = await readClipboard();
       if (text && markPasted()) {
+        markDraftFromText(text);
         term.focus();
         term.paste(text);
         return true;
@@ -800,6 +811,42 @@ const TerminalView = React.forwardRef(function TerminalView(
           if (ok) term.clearSelection();
         });
         return false;
+      }
+      // AI CLI 两段式 Ctrl+C 保护（非 Bash 终端且无选中复制时）：
+      //  1) 屏蔽长按 repeat，防止按久一点连发多个 \x03 直接杀死 CLI；
+      //  2) 输入框内有已键入/粘贴内容时，第一次 Ctrl+C 先清空输入框而不发退出信号；
+      //  3) 清空后 380ms 内的快速连击（Ctrl+C Ctrl+C）吸收防误退，再来一次才真正发 \x03 中断/退出。
+      const isCtrlC =
+        event.ctrlKey && !event.metaKey && !event.shiftKey && key === 'c' && !term.hasSelection();
+      if (isCtrlC && allowImagesRef.current) {
+        if (event.repeat) {
+          event.preventDefault();
+          return false;
+        }
+        const now = Date.now();
+        if (hasDraftInput) {
+          event.preventDefault();
+          event.stopPropagation();
+          const clearSeq =
+            draftLines > 1
+              ? `${'\x05\x15\x7f'.repeat(Math.min(draftLines - 1, 8))}\x05\x15`
+              : '\x05\x15';
+          send({ type: 'input', convId: convIdRef.current, data: clearSeq });
+          hasDraftInput = false;
+          draftLines = 1;
+          ctrlCClearedAt = now;
+          flashStatus(
+            getLang() === 'en'
+              ? 'Input cleared · Press Ctrl+C again to exit'
+              : '已清空输入框 · 再按一次 Ctrl+C 退出',
+          );
+          return false;
+        }
+        if (ctrlCClearedAt && now - ctrlCClearedAt < 380) {
+          event.preventDefault();
+          event.stopPropagation();
+          return false;
+        }
       }
       const pasteShortcut =
         (mod && key === 'v') || (!IS_MAC && event.ctrlKey && event.shiftKey && key === 'v');
@@ -858,6 +905,7 @@ const TerminalView = React.forwardRef(function TerminalView(
       event.preventDefault();
       event.stopPropagation();
       if (!markPasted()) return;
+      markDraftFromText(text);
       term.focus();
       term.paste(text);
     };
@@ -963,6 +1011,16 @@ const TerminalView = React.forwardRef(function TerminalView(
     };
 
     const dataDisposable = term.onData((data) => {
+      if (allowImagesRef.current && typeof data === 'string' && data.length > 0) {
+        if (data.startsWith('\x1b[200~')) {
+          markDraftFromText(data.replace(/\x1b\[20[01]~/g, ''));
+        } else if (data === '\r' || data === '\n' || data === '\x03' || data === '\x15') {
+          hasDraftInput = false;
+          draftLines = 1;
+        } else if (!data.startsWith('\x1b') && /[^\x00-\x1f\x7f]/.test(data)) {
+          markDraftFromText(data);
+        }
+      }
       send({ type: 'input', convId, data });
     });
 

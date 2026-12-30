@@ -248,7 +248,80 @@ export default function FilePreviewDrawer({
   const [limitsDraft, setLimitsDraft] = useState(DEFAULT_LIMITS);
   const [iframeBust, setIframeBust] = useState(1);
   const [maximized, setMaximized] = useState(false);
+  const [ctxMenu, setCtxMenu] = useState(null);
   const editorRef = useRef(null);
+  const mdPreviewRef = useRef(null);
+
+  const copyPreviewText = useCallback(
+    async (text, okMsg) => {
+      const value = String(text ?? '');
+      if (!value) return;
+      let copied = false;
+      if (typeof window !== 'undefined' && window.devatlasDesktop?.writeClipboard) {
+        try {
+          const res = await window.devatlasDesktop.writeClipboard(value);
+          copied = Boolean(res?.ok);
+        } catch {}
+      }
+      if (!copied && navigator.clipboard?.writeText) {
+        try {
+          await navigator.clipboard.writeText(value);
+          copied = true;
+        } catch {}
+      }
+      if (!copied) {
+        try {
+          const ta = document.createElement('textarea');
+          ta.value = value;
+          ta.style.position = 'fixed';
+          ta.style.left = '-9999px';
+          document.body.appendChild(ta);
+          ta.select();
+          copied = document.execCommand('copy');
+          document.body.removeChild(ta);
+        } catch {}
+      }
+      if (copied) {
+        onNotify?.(okMsg || (isEn ? 'Copied to clipboard' : '已复制到剪贴板'), 'ok');
+      } else {
+        onNotify?.(isEn ? 'Copy failed' : '复制失败', 'error');
+      }
+    },
+    [isEn, onNotify]
+  );
+
+  useEffect(() => {
+    if (!ctxMenu) return undefined;
+    const close = () => setCtxMenu(null);
+    const onKey = (e) => {
+      if (e.key === 'Escape') setCtxMenu(null);
+    };
+    window.addEventListener('mousedown', close);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', close);
+    return () => {
+      window.removeEventListener('mousedown', close);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', close);
+    };
+  }, [ctxMenu]);
+
+  const openPreviewContextMenu = useCallback((event, source) => {
+    event.preventDefault();
+    event.stopPropagation();
+    let selection = '';
+    if (source === 'editor' && editorRef.current) {
+      const el = editorRef.current;
+      if (el.selectionEnd > el.selectionStart) {
+        selection = el.value.slice(el.selectionStart, el.selectionEnd);
+      }
+    } else {
+      selection = window.getSelection?.()?.toString?.() || '';
+    }
+    const x = Math.min(window.innerWidth - 200, Math.max(8, event.clientX));
+    const y = Math.min(window.innerHeight - 190, Math.max(8, event.clientY));
+    setCtxMenu({ x, y, source, selection });
+  }, []);
 
   const limits = useMemo(
     () => ({ ...DEFAULT_LIMITS, ...(limitsProp || {}) }),
@@ -668,6 +741,7 @@ export default function FilePreviewDrawer({
                     spellCheck={false}
                     readOnly={!isTextEditable}
                     value={activeTab.draft ?? activeTab.content ?? ''}
+                    onContextMenu={(e) => openPreviewContextMenu(e, 'editor')}
                     onChange={(e) => {
                       const val = e.target.value;
                       onUpdateTab?.(activeTab.relPath, {
@@ -699,8 +773,10 @@ export default function FilePreviewDrawer({
 
             {activeTab.previewKind === 'markdown' && viewMode !== 'source' && (
               <article
+                ref={mdPreviewRef}
                 className="fp-md-preview"
                 data-testid="fp-md-preview"
+                onContextMenu={(e) => openPreviewContextMenu(e, 'markdown')}
                 dangerouslySetInnerHTML={{ __html: markdownHtml }}
               />
             )}
@@ -838,6 +914,74 @@ export default function FilePreviewDrawer({
           </div>
         )}
       </footer>
+
+      {ctxMenu && (
+        <div
+          className="terminal-ctx-menu"
+          style={{ position: 'fixed', left: ctxMenu.x, top: ctxMenu.y, zIndex: 1200 }}
+          onMouseDown={(e) => e.stopPropagation()}
+        >
+          {ctxMenu.selection && (
+            <button
+              type="button"
+              className="terminal-ctx-item"
+              onClick={() => {
+                const text = ctxMenu.selection;
+                setCtxMenu(null);
+                copyPreviewText(text, isEn ? 'Copied selection' : '已复制选中内容');
+              }}
+            >
+              <span>⎘ {isEn ? 'Copy Selection' : '复制选中内容'}</span>
+            </button>
+          )}
+          {typeof (activeTab.draft ?? activeTab.content) === 'string' &&
+            (activeTab.draft ?? activeTab.content).length > 0 && (
+              <button
+                type="button"
+                className="terminal-ctx-item"
+                onClick={() => {
+                  const full = activeTab.draft ?? activeTab.content ?? '';
+                  setCtxMenu(null);
+                  copyPreviewText(full, isEn ? 'Copied full file content' : '已复制文件全文');
+                }}
+              >
+                <span>📄 {isEn ? 'Copy All Content' : '复制文件全文'}</span>
+              </button>
+            )}
+          <button
+            type="button"
+            className="terminal-ctx-item"
+            onClick={() => {
+              const p = activeTab.relPath || activeTab.name || '';
+              setCtxMenu(null);
+              copyPreviewText(p, isEn ? 'Copied file path' : '已复制文件路径');
+            }}
+          >
+            <span>📁 {isEn ? 'Copy File Path' : '复制文件路径'}</span>
+          </button>
+          <div className="terminal-ctx-sep" />
+          <button
+            type="button"
+            className="terminal-ctx-item"
+            onClick={() => {
+              const source = ctxMenu.source;
+              setCtxMenu(null);
+              if (source === 'editor' && editorRef.current) {
+                editorRef.current.focus();
+                editorRef.current.select();
+              } else if (source === 'markdown' && mdPreviewRef.current) {
+                const range = document.createRange();
+                range.selectNodeContents(mdPreviewRef.current);
+                const sel = window.getSelection();
+                sel?.removeAllRanges();
+                sel?.addRange(range);
+              }
+            }}
+          >
+            <span>☑ {isEn ? 'Select All' : '全选'}</span>
+          </button>
+        </div>
+      )}
     </section>
   );
 }

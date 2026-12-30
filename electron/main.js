@@ -311,15 +311,19 @@ function buildAppMenu() {
     {
       label: 'Edit',
       submenu: [
-        { role: 'undo' },
-        { role: 'redo' },
+        { role: 'undo', registerAccelerator: isMac },
+        { role: 'redo', registerAccelerator: isMac },
         { type: 'separator' },
-        { role: 'cut' },
-        { role: 'copy' },
-        { role: 'paste' },
+        { role: 'cut', registerAccelerator: isMac },
+        { role: 'copy', registerAccelerator: isMac },
+        { role: 'paste', registerAccelerator: isMac },
         ...(isMac
           ? [{ role: 'pasteAndMatchStyle' }, { role: 'delete' }, { role: 'selectAll' }]
-          : [{ role: 'delete' }, { type: 'separator' }, { role: 'selectAll' }]),
+          : [
+              { role: 'delete', registerAccelerator: false },
+              { type: 'separator' },
+              { role: 'selectAll', registerAccelerator: false },
+            ]),
       ],
     },
     {
@@ -372,6 +376,15 @@ function registerIpcHandlers() {
       return { ok: true, text, imagePngBase64 };
     } catch (err) {
       return { ok: false, text: '', imagePngBase64: '', error: err?.message || String(err) };
+    }
+  });
+
+  ipcMain.handle('devatlas:write-clipboard', (_event, text) => {
+    try {
+      clipboard.writeText(String(text ?? ''));
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
     }
   });
 
@@ -638,6 +651,51 @@ function createMainWindow(targetUrl) {
       shell.openExternal(url).catch(() => {});
     }
     return { action: 'deny' };
+  });
+
+  // Native right-click context menu fallback (enables right-click Copy / Paste / Select All
+  // inside PDF viewers, HTML preview iframes, images, and any selectable content).
+  win.webContents.on('context-menu', (_event, params) => {
+    const items = [];
+    const hasSelection = Boolean(params.selectionText && params.selectionText.trim());
+    if (params.isEditable) {
+      items.push(
+        { label: '剪切 (Cut)', role: 'cut', enabled: params.editFlags.canCut },
+        { label: '复制 (Copy)', role: 'copy', enabled: params.editFlags.canCopy },
+        { label: '粘贴 (Paste)', role: 'paste', enabled: params.editFlags.canPaste },
+        { type: 'separator' },
+        { label: '全选 (Select All)', role: 'selectAll', enabled: params.editFlags.canSelectAll }
+      );
+    } else {
+      if (hasSelection || params.editFlags.canCopy) {
+        items.push({ label: '复制 (Copy)', role: 'copy' });
+      }
+      if (params.mediaType === 'image' && params.srcURL) {
+        items.push({
+          label: '复制图片 (Copy Image)',
+          click: () => {
+            try {
+              win.webContents.copyImageAt(params.x, params.y);
+            } catch {}
+          },
+        });
+      }
+      if (params.linkURL) {
+        items.push({
+          label: '复制链接 (Copy Link)',
+          click: () => {
+            try {
+              clipboard.writeText(params.linkURL);
+            } catch {}
+          },
+        });
+      }
+      if (items.length > 0) items.push({ type: 'separator' });
+      items.push({ label: '全选 (Select All)', role: 'selectAll' });
+    }
+    if (items.length > 0) {
+      Menu.buildFromTemplate(items).popup({ window: win });
+    }
   });
 
   let allowedOrigin = '';
