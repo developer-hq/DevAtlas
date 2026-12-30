@@ -7,10 +7,14 @@ const crypto = require('crypto');
 const { fileURLToPath } = require('url');
 const { spawn } = require('child_process');
 const express = require('express');
-const { WebSocketServer } = require('ws');
+const WebSocketLib = require('ws');
+const { WebSocketServer } = WebSocketLib;
+const WebSocketClient = WebSocketLib.WebSocket || WebSocketLib;
 const store = require('./store');
 const workspaces = require('./workspaces');
 const images = require('./images');
+const files = require('./files');
+const { createSshManager } = require('./ssh');
 const claude = require('./claude');
 const { registry, normalizeCliType, isValidCliType } = require('./cli/registry');
 const { createCliInstaller } = require('./cli/installer');
@@ -308,6 +312,24 @@ function taskCardInput(value) {
   return card;
 }
 
+function readArgValue(flag) {
+  const idx = process.argv.indexOf(flag);
+  if (idx >= 0 && process.argv[idx + 1]) return String(process.argv[idx + 1]);
+  const prefix = `${flag}=`;
+  const hit = process.argv.find((a) => a.startsWith(prefix));
+  return hit ? hit.slice(prefix.length) : '';
+}
+
+function isLocalGatewayOnlyRoute(pathname) {
+  if (!pathname || !pathname.startsWith('/api/')) return true;
+  if (pathname === '/api/health') return true;
+  if (pathname === '/api/open-vscode') return true;
+  if (pathname === '/api/workspaces' || pathname.startsWith('/api/workspaces/')) return true;
+  if (pathname === '/api/ssh' || pathname.startsWith('/api/ssh/')) return true;
+  if (pathname === '/api/fs' || pathname.startsWith('/api/fs/')) return true;
+  return false;
+}
+
 async function startServer(options = {}) {
   const requestedPort =
     options.port !== undefined && options.port !== null ? Number(options.port) : DEFAULT_PORT;
@@ -315,6 +337,10 @@ async function startServer(options = {}) {
   const PROD = options.prod !== undefined ? Boolean(options.prod) : DEFAULT_PROD;
   const autoPort = Boolean(options.autoPort);
   const isDesktop = Boolean(options.isDesktop);
+  const remoteMode = Boolean(options.remoteMode || process.env.DEVATLAS_REMOTE_MODE === '1');
+  const remoteToken = String(options.remoteToken || process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
+  const readyFile = String(options.readyFile || process.env.DEVATLAS_READY_FILE || '').trim();
+  const remoteRootArg = readArgValue('--remote-root');
   const onFocusRequest =
     typeof options.onFocusRequest === 'function' ? options.onFocusRequest : null;
   const onOpenPath =
@@ -325,7 +351,7 @@ async function startServer(options = {}) {
     typeof options.onOpenExternal === 'function' ? options.onOpenExternal : null;
 
   const initialWorkspace = workspaces.resolveStartupWorkspace({
-    initialRoot: options.initialRoot || null,
+    initialRoot: options.initialRoot || remoteRootArg || null,
     isDesktop,
   });
   store.configureWorkspace({
@@ -393,6 +419,59 @@ async function startServer(options = {}) {
   const wss = new WebSocketServer({ noServer: true });
 
   app.disable('x-powered-by');
+
+  // Remote-mode ephemeral bearer auth (loopback-only remote DevAtlas Server)
+  if (remoteToken) {
+    app.use('/api', (req, res, next) => {
+      const provided = String(req.get('x-devatlas-token') || req.query?.token || '').trim();
+      if (provided !== remoteToken) {
+        return res.status(401).json({ ok: false, error: 'Unauthorized remote token' });
+      }
+      next();
+    });
+  }
+
+  let ssh = null;
+
+  // Local gateway reverse-proxy: when connected to an SSH Remote workspace, transparently
+  // forward all workspace business APIs (including raw uploads & streaming file previews)
+  // through the active SSH tunnel while keeping /api/workspaces, /api/ssh, /api/fs local.
+  app.use((req, res, next) => {
+    if (remoteMode || !ssh) return next();
+    const target = ssh.getActiveProxyTarget();
+    if (!target || isLocalGatewayOnlyRoute(req.path)) return next();
+
+    const headers = { ...req.headers };
+    headers.host = `${target.host}:${target.port}`;
+    if (target.token) headers['x-devatlas-token'] = target.token;
+
+    const proxyReq = http.request(
+      {
+        host: target.host,
+        port: target.port,
+        path: req.originalUrl,
+        method: req.method,
+        headers,
+      },
+      (proxyRes) => {
+        res.status(proxyRes.statusCode || 502);
+        for (const [k, v] of Object.entries(proxyRes.headers || {})) {
+          if (v !== undefined) res.setHeader(k, v);
+        }
+        proxyRes.pipe(res);
+      }
+    );
+    proxyReq.on('error', (error) => {
+      if (res.headersSent) return;
+      res.status(502).json({
+        ok: false,
+        sshProxyError: true,
+        error: `SSH 远端连接中断：${error.message}`,
+      });
+    });
+    req.pipe(proxyReq);
+  });
+
   app.use(express.json({ limit: '512kb' }));
 
   function broadcast(message) {
@@ -400,6 +479,22 @@ async function startServer(options = {}) {
     for (const client of wss.clients) {
       if (client.readyState === 1) client.send(payload);
     }
+  }
+
+  function bounceClientsForModeSwitch() {
+    for (const client of wss.clients) {
+      try {
+        if (client._remoteWs) {
+          client._remoteWs.close();
+          client._remoteWs = null;
+        }
+        client.close(4001, 'workspace_mode_switched');
+      } catch {}
+    }
+  }
+
+  if (!remoteMode) {
+    ssh = createSshManager({ broadcast });
   }
 
   function broadcastTerminal(convId, message) {
@@ -682,6 +777,38 @@ async function startServer(options = {}) {
       if (!targetExisting) {
         return { ok: false, status: 404, error: '工作区不存在' };
       }
+      if (targetExisting.kind === 'ssh' && ssh) {
+        const runningCount = pty.runningCount();
+        if (runningCount > 0 && !stopRunning) {
+          return {
+            ok: false,
+            status: 409,
+            requiresConfirm: true,
+            runningCount,
+            error: `当前工作区有 ${runningCount} 个运行中的终端，切换到 SSH 工作区将停止本地终端`,
+          };
+        }
+        if (runningCount > 0) pty.shutdown();
+        try {
+          const connected = await ssh.connectHost(targetExisting.ssh);
+          const activated = workspaces.activateWorkspace(targetExisting.id);
+          broadcast({
+            type: 'workspace-switched',
+            workspace: activated,
+            remote: ssh.getStatus(),
+          });
+          bounceClientsForModeSwitch();
+          return {
+            ok: true,
+            switched: true,
+            workspace: activated,
+            workspaces: workspaces.listWorkspaces(),
+            remote: connected.session,
+          };
+        } catch (error) {
+          return { ok: false, status: 502, error: error.message || 'SSH 工作区连接失败' };
+        }
+      }
       if (!targetExisting.exists) {
         return { ok: false, status: 400, error: `工作区目录不存在：${targetExisting.root}` };
       }
@@ -694,14 +821,23 @@ async function startServer(options = {}) {
       targetExisting =
         workspaces
           .listWorkspaces()
-          .find((item) => (process.platform === 'win32' ? item.root.toLowerCase() : item.root) === key) ||
-        null;
+          .find(
+            (item) =>
+              item.kind !== 'ssh' &&
+              (process.platform === 'win32' ? item.root.toLowerCase() : item.root) === key
+          ) || null;
     } else {
       return { ok: false, status: 400, error: '缺少工作区 id 或目录路径 root' };
     }
 
+    const wasRemote = Boolean(ssh && ssh.getActiveProxyTarget());
+    if (wasRemote) {
+      ssh.disconnect();
+    }
+
     const sameAsCurrent = Boolean(
-      currentActive &&
+      !wasRemote &&
+        currentActive &&
         targetExisting &&
         currentActive.id === targetExisting.id &&
         store.DATA_DIR === targetExisting.dataDir
@@ -793,6 +929,7 @@ async function startServer(options = {}) {
     broadcast({ type: 'handoff-locks', locks: handoff.getLockedState() });
     broadcast({ type: 'master-dispatches', dispatches: dispatcher.listDispatches() });
     broadcast({ type: 'intake-handoffs', handoffs: intake.listHandoffs() });
+    if (wasRemote) bounceClientsForModeSwitch();
 
     log(`已切换工作区：${activeWorkspace?.name || nextWorkspace.name} (${nextWorkspace.root})`);
 
@@ -821,6 +958,8 @@ async function startServer(options = {}) {
       host: HOST,
       url: boundUrl,
       isDesktop,
+      remoteMode,
+      remote: ssh ? ssh.getStatus() : null,
       prod: PROD,
       lang: store.getLanguage(store.get()),
       root: store.get().project.root,
@@ -2303,6 +2442,18 @@ async function startServer(options = {}) {
         if (resolved.kind === 'url') {
           if (onOpenExternal) await onOpenExternal(resolved.target);
           else openWithOsDefault(resolved.target, { isUrl: true });
+        } else if (remoteMode) {
+          // On SSH remote hosts, return workspace-relative path so the local UI opens it
+          // directly inside DevAtlas's built-in File Previewer (PDF / MD / HTML / Code).
+          const relPath = path.relative(projectRoot, resolved.target).replace(/\\/g, '/');
+          return res.json({
+            ok: true,
+            kind: resolved.kind,
+            target: resolved.target,
+            name: resolved.name || resolved.target,
+            openInPreview: !relPath.startsWith('..') && !path.isAbsolute(relPath),
+            relPath: !relPath.startsWith('..') && !path.isAbsolute(relPath) ? relPath : '',
+          });
         } else if (onOpenPath) {
           await onOpenPath(resolved.target);
         } else {
@@ -2368,6 +2519,383 @@ async function startServer(options = {}) {
     })
   );
 
+  // ---------------- 文件浏览器与安全预览（本地 + SSH 远端统一接口） ----------------
+  function getFilePreviewLimits() {
+    return files.normalizeLimits(store.get().settings?.filePreview || {});
+  }
+
+  app.get('/api/files/limits', (req, res) => {
+    res.json({
+      ok: true,
+      limits: getFilePreviewLimits(),
+      defaults: files.DEFAULT_LIMITS,
+      hardCaps: files.HARD_CAPS,
+    });
+  });
+
+  app.patch('/api/files/limits', (req, res) => {
+    const nextLimits = files.normalizeLimits({
+      ...getFilePreviewLimits(),
+      ...(req.body || {}),
+    });
+    store.setSettings({ filePreview: nextLimits });
+    store.saveNow();
+    broadcast({ type: 'state', state: store.get() });
+    res.json({ ok: true, limits: nextLimits });
+  });
+
+  app.get('/api/files/tree', (req, res) => {
+    try {
+      const root = store.get().project?.root || '';
+      const relPath = asString(req.query?.path, 2000);
+      const showHidden = req.query?.hidden === '1' || req.query?.hidden === 'true';
+      const showIgnored = req.query?.ignored === '1' || req.query?.ignored === 'true';
+      const result = files.listTree(root, relPath, {
+        limits: getFilePreviewLimits(),
+        showHidden,
+        showIgnored,
+      });
+      res.json(result);
+    } catch (error) {
+      res.status(error?.status || 500).json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  app.get('/api/files/search', (req, res) => {
+    try {
+      const root = store.get().project?.root || '';
+      const q = asString(req.query?.q, 300);
+      const showHidden = req.query?.hidden === '1' || req.query?.hidden === 'true';
+      res.json(files.searchFiles(root, q, { limits: getFilePreviewLimits(), showHidden }));
+    } catch (error) {
+      res.status(error?.status || 500).json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  app.get('/api/files/read', (req, res) => {
+    try {
+      const root = store.get().project?.root || '';
+      const relPath = asString(req.query?.path, 2000);
+      const headOnly = req.query?.headOnly === '1' || req.query?.headOnly === 'true';
+      res.json(files.readTextFile(root, relPath, { limits: getFilePreviewLimits(), headOnly }));
+    } catch (error) {
+      res.status(error?.status || 500).json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  function streamRawWorkspaceFile(req, res, relPath) {
+    try {
+      const root = store.get().project?.root || '';
+      const download = req.query?.download === '1' || req.query?.download === 'true';
+      const info = files.statRawFile(root, relPath, { limits: getFilePreviewLimits(), download });
+      res.setHeader('Content-Type', info.mime);
+      res.setHeader('Content-Length', String(info.size));
+      res.setHeader('Cache-Control', 'no-store');
+      const encodedName = encodeURIComponent(info.name);
+      res.setHeader(
+        'Content-Disposition',
+        `${download ? 'attachment' : 'inline'}; filename*=UTF-8''${encodedName}`
+      );
+      const stream = fs.createReadStream(info.full);
+      stream.on('error', () => {
+        if (!res.headersSent) res.status(500).end();
+        else res.end();
+      });
+      stream.pipe(res);
+    } catch (error) {
+      res.status(error?.status || 500).json({
+        ok: false,
+        tooLarge: Boolean(error?.tooLarge),
+        size: error?.size,
+        maxBytes: error?.maxBytes,
+        error: error.message || String(error),
+      });
+    }
+  }
+
+  app.get('/api/files/raw', (req, res) => {
+    streamRawWorkspaceFile(req, res, asString(req.query?.path, 2000));
+  });
+
+  // Sub-path static serve for HTML/MD previews so relative CSS/JS/images resolve natively!
+  app.get('/api/files/serve/*', (req, res) => {
+    const rawWildcard = req.params[0] || '';
+    let decoded = rawWildcard;
+    try {
+      decoded = decodeURIComponent(rawWildcard);
+    } catch {}
+    streamRawWorkspaceFile(req, res, decoded);
+  });
+
+  app.put('/api/files/write', (req, res) => {
+    try {
+      const root = store.get().project?.root || '';
+      const relPath = asString(req.body?.path, 2000);
+      const content = typeof req.body?.content === 'string' ? req.body.content : '';
+      res.json(files.writeTextFile(root, relPath, content, { limits: getFilePreviewLimits() }));
+    } catch (error) {
+      res.status(error?.status || 500).json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  app.post('/api/files/create', (req, res) => {
+    try {
+      const root = store.get().project?.root || '';
+      const parentRel = asString(req.body?.parentPath, 2000);
+      const name = asString(req.body?.name, 200);
+      const isDir = Boolean(req.body?.isDir);
+      res.status(201).json(files.createEntry(root, parentRel, name, isDir));
+    } catch (error) {
+      res.status(error?.status || 500).json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  app.post('/api/files/rename', (req, res) => {
+    try {
+      const root = store.get().project?.root || '';
+      const oldRel = asString(req.body?.path, 2000);
+      const newName = asString(req.body?.newName, 200);
+      res.json(files.renameEntry(root, oldRel, newName));
+    } catch (error) {
+      res.status(error?.status || 500).json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  app.delete('/api/files/delete', (req, res) => {
+    try {
+      const root = store.get().project?.root || '';
+      const relPath = asString(req.query?.path || req.body?.path, 2000);
+      res.json(files.deleteEntry(root, relPath));
+    } catch (error) {
+      res.status(error?.status || 500).json({ ok: false, error: error.message || String(error) });
+    }
+  });
+
+  app.post(
+    '/api/files/upload',
+    express.raw({ type: () => true, limit: '50mb' }),
+    (req, res) => {
+      try {
+        const root = store.get().project?.root || '';
+        const dirRel = decodeImageName(req.get('x-file-dir'));
+        const filename = decodeImageName(req.get('x-file-name')) || 'upload.bin';
+        if (!Buffer.isBuffer(req.body)) {
+          return res.status(400).json({ ok: false, error: '上传内容为空' });
+        }
+        res.status(201).json(files.saveUploadedFile(root, dirRel, filename, req.body));
+      } catch (error) {
+        res.status(error?.status || 500).json({ ok: false, error: error.message || String(error) });
+      }
+    }
+  );
+
+  // ---------------- 原生 SSH Remote 工作区 & 端口转发 & VS Code 联动（仅本地控制面） ----------------
+  if (ssh) {
+    app.get('/api/ssh/status', (req, res) => {
+      res.json({
+        ok: true,
+        configFile: ssh.SSH_CONFIG_FILE,
+        hosts: ssh.listHosts(),
+        ...ssh.getStatus(),
+      });
+    });
+
+    app.get('/api/ssh/hosts', (req, res) => {
+      res.json({ ok: true, configFile: ssh.SSH_CONFIG_FILE, hosts: ssh.listHosts() });
+    });
+
+    app.post('/api/ssh/hosts', (req, res) => {
+      try {
+        const host = ssh.upsertHost(req.body || {});
+        res.status(201).json({ ok: true, host, hosts: ssh.listHosts() });
+      } catch (error) {
+        res.status(400).json({ ok: false, error: error.message || String(error) });
+      }
+    });
+
+    app.delete('/api/ssh/hosts/:alias', (req, res) => {
+      const removed = ssh.deleteHost(req.params.alias);
+      if (!removed) return res.status(404).json({ ok: false, error: 'SSH Host 不存在' });
+      res.json({ ok: true, hosts: ssh.listHosts() });
+    });
+
+    app.post(
+      '/api/ssh/test',
+      asyncRoute(async (req, res) => {
+        try {
+          const info = await ssh.testConnection(req.body || {});
+          res.json(info);
+        } catch (error) {
+          res.status(400).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+
+    app.post(
+      '/api/ssh/ls',
+      asyncRoute(async (req, res) => {
+        try {
+          const result = await ssh.listRemoteDirectory(req.body || {}, req.body?.path || '');
+          res.json({ ok: true, ...result });
+        } catch (error) {
+          res.status(400).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+
+    app.post(
+      '/api/ssh/mkdir',
+      asyncRoute(async (req, res) => {
+        try {
+          const result = await ssh.createRemoteDirectory(
+            req.body || {},
+            req.body?.parent || '',
+            req.body?.name || ''
+          );
+          res.json(result);
+        } catch (error) {
+          res.status(400).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+
+    app.post(
+      '/api/ssh/connect',
+      asyncRoute(async (req, res) => {
+        const body = req.body || {};
+        const runningCount = pty.runningCount();
+        if (runningCount > 0 && !body.stopRunning) {
+          return res.status(409).json({
+            ok: false,
+            requiresConfirm: true,
+            runningCount,
+            error: `当前本地工作区有 ${runningCount} 个运行中的终端，切换到 SSH 远端将停止本地终端`,
+          });
+        }
+        if (runningCount > 0) pty.shutdown();
+        try {
+          const connected = await ssh.connectHost(body);
+          const session = connected.session;
+          const workspace = workspaces.openOrRegisterSshWorkspace({
+            host: session.host,
+            hostName: session.hostName,
+            user: session.user,
+            port: session.port,
+            identityFile: session.identityFile,
+            proxyJump: session.proxyJump,
+            remoteRoot: session.remoteRoot,
+            name: body.name || '',
+            color: body.color || '',
+            activate: true,
+          });
+          broadcast({
+            type: 'workspace-switched',
+            workspace,
+            remote: ssh.getStatus(),
+          });
+          bounceClientsForModeSwitch();
+          res.json({
+            ok: true,
+            session,
+            workspace,
+            workspaces: workspaces.listWorkspaces(),
+          });
+        } catch (error) {
+          res.status(502).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+
+    app.post('/api/ssh/disconnect', (req, res) => {
+      ssh.disconnect();
+      // Activate most recent local workspace cleanly
+      const localWs = workspaces.listWorkspaces().find((w) => w && w.kind !== 'ssh' && w.exists);
+      let activeWs = null;
+      if (localWs) {
+        activeWs = workspaces.activateWorkspace(localWs.id);
+        store.configureWorkspace({
+          projectRoot: activeWs.root,
+          dataDir: activeWs.dataDir,
+          isDemo: false,
+        });
+        store.init();
+        syncLanguageEnv();
+      }
+      broadcast({
+        type: 'workspace-switched',
+        workspace: activeWs || workspaces.getActiveWorkspace(),
+        state: store.get(),
+        remote: ssh.getStatus(),
+      });
+      bounceClientsForModeSwitch();
+      res.json({ ok: true, workspace: activeWs, workspaces: workspaces.listWorkspaces() });
+    });
+
+    app.post(
+      '/api/ssh/reconnect',
+      asyncRoute(async (req, res) => {
+        try {
+          const result = await ssh.reconnect();
+          bounceClientsForModeSwitch();
+          res.json(result);
+        } catch (error) {
+          res.status(502).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+
+    app.get('/api/ssh/forwards', (req, res) => {
+      res.json({ ok: true, forwards: ssh.listForwards() });
+    });
+
+    app.post(
+      '/api/ssh/forwards',
+      asyncRoute(async (req, res) => {
+        try {
+          const forward = await ssh.addForward(req.body || {});
+          res.status(201).json({ ok: true, forward, forwards: ssh.listForwards() });
+        } catch (error) {
+          res.status(400).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+
+    app.delete('/api/ssh/forwards/:id', (req, res) => {
+      const ok = ssh.removeForward(req.params.id);
+      if (!ok) return res.status(404).json({ ok: false, error: '端口转发不存在' });
+      res.json({ ok: true, forwards: ssh.listForwards() });
+    });
+
+    app.post(
+      '/api/ssh/scan-ports',
+      asyncRoute(async (req, res) => {
+        try {
+          const ports = await ssh.scanRemotePorts(req.body || {});
+          res.json({ ok: true, ports });
+        } catch (error) {
+          res.status(400).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+
+    app.post(
+      '/api/open-vscode',
+      asyncRoute(async (req, res) => {
+        try {
+          const proxy = ssh.getActiveProxyTarget();
+          const result = await ssh.openInVsCode(
+            proxy
+              ? { isRemote: true, host: proxy.remoteHost, root: req.body?.root || proxy.remoteRoot }
+              : { isRemote: false, root: req.body?.root || store.get().project?.root || '' }
+          );
+          res.json(result);
+        } catch (error) {
+          res.status(500).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+  }
+
   app.get('/api/export', (req, res) => {
     res.setHeader('Content-Disposition', 'attachment; filename="devatlas-state.json"');
     res.json(store.get());
@@ -2414,14 +2942,26 @@ async function startServer(options = {}) {
   // ---------------- WebSocket ----------------
   server.on('upgrade', (req, socket, head) => {
     let pathname = '';
+    let parsedUrl = null;
     try {
-      pathname = new URL(req.url, 'http://localhost').pathname;
+      parsedUrl = new URL(req.url, 'http://localhost');
+      pathname = parsedUrl.pathname;
     } catch {}
     if (pathname !== '/ws') {
       // 开发模式下把 HMR 等其它 WebSocket 交给 Vite 自己的 upgrade 监听器
       if (!PROD) return;
       socket.destroy();
       return;
+    }
+    if (remoteToken) {
+      const provided = String(
+        req.headers['x-devatlas-token'] || parsedUrl?.searchParams?.get('token') || ''
+      ).trim();
+      if (provided !== remoteToken) {
+        socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+        socket.destroy();
+        return;
+      }
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit('connection', ws, req);
@@ -2434,6 +2974,68 @@ async function startServer(options = {}) {
     ws.on('pong', () => {
       ws.isAlive = true;
     });
+
+    // If local gateway is currently connected to an SSH remote workspace, relay this
+    // client's WebSocket transparently to the remote DevAtlas server through the SSH tunnel.
+    const proxyTarget = !remoteMode && ssh ? ssh.getActiveProxyTarget() : null;
+    if (proxyTarget) {
+      ws.send(JSON.stringify({ type: 'ssh-status', status: ssh.getStatus() }));
+      const remoteWs = new WebSocketClient(`ws://${proxyTarget.host}:${proxyTarget.port}/ws`, {
+        headers: proxyTarget.token ? { 'x-devatlas-token': proxyTarget.token } : {},
+      });
+      ws._remoteWs = remoteWs;
+      const pendingFromClient = [];
+
+      remoteWs.on('open', () => {
+        while (pendingFromClient.length) {
+          const msg = pendingFromClient.shift();
+          try {
+            remoteWs.send(msg);
+          } catch {}
+        }
+      });
+      remoteWs.on('message', (data, isBinary) => {
+        if (ws.readyState === 1) {
+          try {
+            ws.send(isBinary ? data : data.toString());
+          } catch {}
+        }
+      });
+      remoteWs.on('close', () => {
+        if (ws._remoteWs === remoteWs) ws._remoteWs = null;
+        if (ws.readyState === 1) {
+          try {
+            ws.send(JSON.stringify({ type: 'ssh-status', status: ssh.getStatus() }));
+          } catch {}
+        }
+      });
+      remoteWs.on('error', () => {});
+
+      ws.on('message', (raw) => {
+        const text = raw.toString();
+        if (remoteWs.readyState === 1) {
+          try {
+            remoteWs.send(text);
+          } catch {}
+        } else if (remoteWs.readyState === 0) {
+          pendingFromClient.push(text);
+        }
+      });
+      ws.on('close', () => {
+        try {
+          remoteWs.close();
+        } catch {}
+        ws._remoteWs = null;
+      });
+      ws.on('error', () => {});
+      return;
+    }
+
+    if (ssh) {
+      try {
+        ws.send(JSON.stringify({ type: 'ssh-status', status: ssh.getStatus() }));
+      } catch {}
+    }
     ws.send(
       JSON.stringify({
         type: 'welcome',
@@ -2557,7 +3159,11 @@ async function startServer(options = {}) {
 
   // ---------------- Frontend ----------------
   let viteServer = null;
-  if (PROD) {
+  if (remoteMode) {
+    app.get('/', (req, res) => {
+      res.json({ ok: true, app: 'devatlas-remote', root: store.get().project?.root || '' });
+    });
+  } else if (PROD) {
     if (!fs.existsSync(path.join(DIST, 'index.html'))) {
       const msg = '未找到 dist/index.html，请先运行 npm run build';
       console.error(msg);
@@ -2624,14 +3230,31 @@ async function startServer(options = {}) {
   boundUrl = `http://${HOST}:${boundPort}`;
   process.env.DEVATLAS_SERVER = boundUrl;
 
-  workspaces.writeDaemonInfo({
-    pid: process.pid,
-    port: boundPort,
-    host: HOST,
-    url: boundUrl,
-    isDesktop,
-    startedAt: new Date().toISOString(),
-  });
+  if (readyFile) {
+    try {
+      const payload = JSON.stringify({
+        port: boundPort,
+        host: HOST,
+        pid: process.pid,
+        root: store.get().project.root,
+      });
+      fs.writeFileSync(`${readyFile}.tmp`, payload, 'utf8');
+      fs.renameSync(`${readyFile}.tmp`, readyFile);
+    } catch (error) {
+      console.error('[devatlas] write readyFile failed:', error.message);
+    }
+  }
+
+  if (!remoteMode) {
+    workspaces.writeDaemonInfo({
+      pid: process.pid,
+      port: boundPort,
+      host: HOST,
+      url: boundUrl,
+      isDesktop,
+      startedAt: new Date().toISOString(),
+    });
+  }
 
   const state = store.get();
   const all = registry.detectAll(state.settings, { projectRoot: state.project.root });
@@ -2656,6 +3279,7 @@ async function startServer(options = {}) {
     flow?.stop();
     dispatcher?.stop();
     intake?.stop();
+    ssh?.stopAll();
     pty.shutdown();
     store.flushSave();
     workspaces.clearDaemonInfo(process.pid);

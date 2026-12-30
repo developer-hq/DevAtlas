@@ -1,7 +1,114 @@
 const fs = require('fs');
 const path = require('path');
 const { spawn } = require('child_process');
-const pty = require('node-pty');
+let pty = null;
+try {
+  pty = require('node-pty');
+} catch {
+  pty = null;
+}
+
+/**
+ * Zero-dependency Python3 PTY fallback for remote Linux/macOS hosts where
+ * native `node-pty` prebuilds are unavailable. Implements the exact subset of
+ * the node-pty child API used by DevAtlas (`pid`, `onData`, `onExit`, `write`, `resize`, `kill`).
+ */
+function spawnPythonPty(file, args, options = {}) {
+  const bridge = path.join(__dirname, 'cli', 'py-pty-bridge.py');
+  const cols = Number(options.cols) || 108;
+  const rows = Number(options.rows) || 30;
+  const cwd = options.cwd || process.cwd();
+  const proc = spawn('python3', [bridge, String(cols), String(rows), cwd, '--', file, ...(args || [])], {
+    cwd,
+    env: options.env || process.env,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  const dataListeners = [];
+  const exitListeners = [];
+  let lineBuf = '';
+  let closed = false;
+  const wrapper = {
+    pid: proc.pid,
+    onData(cb) {
+      if (typeof cb === 'function') dataListeners.push(cb);
+    },
+    onExit(cb) {
+      if (typeof cb === 'function') exitListeners.push(cb);
+    },
+    write(chunk) {
+      if (closed || !proc.stdin.writable) return;
+      try {
+        const b64 = Buffer.from(String(chunk), 'utf8').toString('base64');
+        proc.stdin.write(`${JSON.stringify({ t: 'i', d: b64 })}\n`);
+      } catch {}
+    },
+    resize(c, r) {
+      if (closed || !proc.stdin.writable) return;
+      try {
+        proc.stdin.write(`${JSON.stringify({ t: 'r', c: Number(c) || cols, r: Number(r) || rows })}\n`);
+      } catch {}
+    },
+    kill() {
+      if (closed) return;
+      try {
+        if (proc.stdin.writable) proc.stdin.write(`${JSON.stringify({ t: 'k' })}\n`);
+      } catch {}
+      try {
+        proc.kill('SIGKILL');
+      } catch {}
+    },
+  };
+
+  function emitExit(code, signal) {
+    if (closed) return;
+    closed = true;
+    for (const cb of exitListeners) {
+      try {
+        cb({ exitCode: code ?? 0, signal: signal ?? 0 });
+      } catch {}
+    }
+  }
+
+  proc.stdout.setEncoding('utf8');
+  proc.stdout.on('data', (chunk) => {
+    lineBuf += chunk;
+    let idx;
+    while ((idx = lineBuf.indexOf('\n')) >= 0) {
+      const line = lineBuf.slice(0, idx).trim();
+      lineBuf = lineBuf.slice(idx + 1);
+      if (!line) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        continue;
+      }
+      if (msg.t === 'p' && msg.pid) {
+        wrapper.pid = msg.pid;
+      } else if (msg.t === 'o' && msg.d) {
+        const text = Buffer.from(msg.d, 'base64').toString('utf8');
+        for (const cb of dataListeners) {
+          try {
+            cb(text);
+          } catch {}
+        }
+      } else if (msg.t === 'e') {
+        emitExit(msg.code, msg.sig);
+      }
+    }
+  });
+  proc.stderr.on('data', (chunk) => {
+    const text = chunk.toString('utf8');
+    for (const cb of dataListeners) {
+      try {
+        cb(text);
+      } catch {}
+    }
+  });
+  proc.on('close', (code) => emitExit(code, 0));
+  proc.on('error', () => emitExit(-1, 0));
+  return wrapper;
+}
 const store = require('./store');
 const workdoc = require('./workdoc');
 const images = require('./images');
@@ -331,7 +438,13 @@ function createManager({
 
     let child;
     try {
-      child = pty.spawn(spec.file, spec.args, spawnOptions);
+      if (pty && typeof pty.spawn === 'function') {
+        child = pty.spawn(spec.file, spec.args, spawnOptions);
+      } else if (process.platform !== 'win32') {
+        child = spawnPythonPty(spec.file, spec.args, spawnOptions);
+      } else {
+        throw new Error('node-pty 未加载');
+      }
     } catch (error) {
       emitStatus(convId, 'exited', { exitCode: -1 });
       throw new Error(`启动 ${provider.label} 失败：${error.message}`);

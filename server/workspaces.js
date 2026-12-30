@@ -224,13 +224,60 @@ function ensureWorkspaceStorage(rootDir, { dataDir = null, name = '' } = {}) {
 
 // ---------------- Registry Persistence ----------------
 
+function sshWorkspaceKey(ssh = {}) {
+  const host = String(ssh.host || ssh.hostName || '').trim().toLowerCase();
+  const remoteRoot = String(ssh.remoteRoot || '/').trim().replace(/\/+$/, '') || '/';
+  return `ssh://${host}${remoteRoot.startsWith('/') ? '' : '/'}${remoteRoot}`;
+}
+
+function normalizeSshMeta(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const host = String(raw.host || raw.alias || raw.hostName || '').trim();
+  if (!host) return null;
+  const remoteRoot = String(raw.remoteRoot || raw.root || '~').trim() || '~';
+  return {
+    host,
+    hostName: String(raw.hostName || host).trim(),
+    user: String(raw.user || '').trim(),
+    port: Number(raw.port) > 0 && Number(raw.port) <= 65535 ? Math.round(Number(raw.port)) : 22,
+    identityFile: String(raw.identityFile || '').trim(),
+    proxyJump: String(raw.proxyJump || '').trim(),
+    remoteRoot,
+  };
+}
+
 function normalizeWorkspaceEntry(raw, index = 0) {
-  if (!raw || typeof raw !== 'object' || !raw.root) return null;
+  if (!raw || typeof raw !== 'object') return null;
+  const now = new Date().toISOString();
+  const isSsh = raw.kind === 'ssh' || Boolean(raw.ssh && typeof raw.ssh === 'object');
+  if (isSsh) {
+    const ssh = normalizeSshMeta(raw.ssh || { host: raw.host, remoteRoot: raw.remoteRoot });
+    if (!ssh) return null;
+    const displayRoot = `ssh://${ssh.host}:${ssh.remoteRoot}`;
+    const baseName = ssh.remoteRoot.split('/').filter(Boolean).pop() || ssh.host;
+    return {
+      id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : crypto.randomUUID(),
+      kind: 'ssh',
+      name: String(raw.name || '').trim() || `${baseName} (${ssh.host})`,
+      root: displayRoot,
+      dataDir: '',
+      ssh,
+      description: typeof raw.description === 'string' ? raw.description.slice(0, 400) : '',
+      color:
+        typeof raw.color === 'string' && /^#[0-9a-f]{6}$/i.test(raw.color)
+          ? raw.color
+          : WORKSPACE_COLORS[index % WORKSPACE_COLORS.length],
+      pinned: Boolean(raw.pinned),
+      createdAt: typeof raw.createdAt === 'string' && raw.createdAt ? raw.createdAt : now,
+      lastOpenedAt: typeof raw.lastOpenedAt === 'string' && raw.lastOpenedAt ? raw.lastOpenedAt : now,
+    };
+  }
+  if (!raw.root) return null;
   const root = path.resolve(String(raw.root));
   const dataDir = raw.dataDir ? path.resolve(String(raw.dataDir)) : path.join(root, '.devatlas');
-  const now = new Date().toISOString();
   return {
     id: typeof raw.id === 'string' && raw.id.trim() ? raw.id.trim() : crypto.randomUUID(),
+    kind: 'local',
     name: String(raw.name || '').trim() || path.basename(root) || root,
     root,
     dataDir,
@@ -258,7 +305,7 @@ function readRegistry() {
     for (let i = 0; i < rawList.length; i += 1) {
       const entry = normalizeWorkspaceEntry(rawList[i], i);
       if (!entry) continue;
-      const key = pathKey(entry.root);
+      const key = entry.kind === 'ssh' ? sshWorkspaceKey(entry.ssh) : pathKey(entry.root);
       if (seenRoots.has(key)) continue;
       seenRoots.add(key);
       workspaces.push(entry);
@@ -286,6 +333,18 @@ function writeRegistry(registry) {
 }
 
 function summarizeWorkspace(entry, activeId) {
+  if (entry.kind === 'ssh') {
+    return {
+      ...entry,
+      exists: true,
+      hasDotDevatlas: true,
+      nodeCount: 0,
+      convCount: 0,
+      avgPercent: 0,
+      gitBranch: '',
+      active: entry.id === activeId,
+    };
+  }
   const exists = isDir(entry.root);
   const hasDotDevatlas = isDir(entry.dataDir);
   const stats = hasDotDevatlas
@@ -418,10 +477,65 @@ function openOrRegisterWorkspace({
   return summary;
 }
 
+function openOrRegisterSshWorkspace({
+  host,
+  hostName = '',
+  user = '',
+  port = 22,
+  identityFile = '',
+  proxyJump = '',
+  remoteRoot = '~',
+  name = '',
+  description = '',
+  color = '',
+  activate = true,
+} = {}) {
+  const ssh = normalizeSshMeta({ host, hostName, user, port, identityFile, proxyJump, remoteRoot });
+  if (!ssh) throw new Error('缺少有效的 SSH 主机信息');
+  const reg = readRegistry();
+  const key = sshWorkspaceKey(ssh);
+  const now = new Date().toISOString();
+  let entry = reg.workspaces.find((w) => w.kind === 'ssh' && sshWorkspaceKey(w.ssh) === key);
+
+  if (entry) {
+    entry.ssh = ssh;
+    entry.root = `ssh://${ssh.host}:${ssh.remoteRoot}`;
+    if (name && String(name).trim()) entry.name = String(name).trim().slice(0, 80);
+    if (description) entry.description = String(description).slice(0, 400);
+    if (color && /^#[0-9a-f]{6}$/i.test(color)) entry.color = color;
+    entry.lastOpenedAt = now;
+  } else {
+    entry = normalizeWorkspaceEntry(
+      {
+        id: crypto.randomUUID(),
+        kind: 'ssh',
+        name,
+        ssh,
+        description,
+        color: color || '#56ccf2',
+        pinned: false,
+        createdAt: now,
+        lastOpenedAt: now,
+      },
+      reg.workspaces.length
+    );
+    reg.workspaces.push(entry);
+  }
+  if (activate) reg.activeWorkspaceId = entry.id;
+  writeRegistry(reg);
+  return summarizeWorkspace(entry, reg.activeWorkspaceId);
+}
+
 function activateWorkspace(id) {
   const reg = readRegistry();
   const entry = reg.workspaces.find((w) => w.id === id);
   if (!entry) return null;
+  if (entry.kind === 'ssh') {
+    entry.lastOpenedAt = new Date().toISOString();
+    reg.activeWorkspaceId = entry.id;
+    writeRegistry(reg);
+    return summarizeWorkspace(entry, reg.activeWorkspaceId);
+  }
   if (!isDir(entry.root)) {
     throw new Error(`工作区目录不存在：${entry.root}`);
   }
@@ -518,13 +632,17 @@ function resolveStartupWorkspace({ initialRoot = null, isDesktop = false } = {})
     }
   }
 
-  // 1) Active workspace from registry if its directory exists
+  // 1) Active workspace from registry if its local directory exists
   const reg = readRegistry();
   if (reg.activeWorkspaceId) {
     const active = reg.workspaces.find((w) => w.id === reg.activeWorkspaceId);
-    if (active && isDir(active.root)) {
+    if (active && active.kind !== 'ssh' && isDir(active.root)) {
       return activateWorkspace(active.id);
     }
+  }
+  const latestLocal = reg.workspaces.find((w) => w && w.kind !== 'ssh' && isDir(w.root));
+  if (latestLocal) {
+    return activateWorkspace(latestLocal.id);
   }
 
   // 2) Non-desktop dev mode from repo root if repo has .devatlas or data/state.json
@@ -889,6 +1007,7 @@ module.exports = {
   getWorkspace,
   getActiveWorkspace,
   openOrRegisterWorkspace,
+  openOrRegisterSshWorkspace,
   activateWorkspace,
   updateWorkspace,
   removeWorkspace,

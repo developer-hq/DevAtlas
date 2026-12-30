@@ -312,4 +312,86 @@ export const api = {
       body: { reason },
     }),
   clearIntakeHandoffs: () => request('/api/intake/handoffs/clear', { method: 'POST' }),
+  // 文件浏览器与安全预览（本地 + SSH 远端统一接口）
+  getFileLimits: () => request('/api/files/limits'),
+  updateFileLimits: (patch) => request('/api/files/limits', { method: 'PATCH', body: patch }),
+  listFileTree: (relPath = '', { hidden = false, ignored = false } = {}) => {
+    const params = new URLSearchParams();
+    if (relPath) params.set('path', relPath);
+    if (hidden) params.set('hidden', '1');
+    if (ignored) params.set('ignored', '1');
+    const qs = params.toString();
+    return request(`/api/files/tree${qs ? `?${qs}` : ''}`);
+  },
+  searchFiles: (q, hidden = false) => {
+    const params = new URLSearchParams({ q: String(q || '') });
+    if (hidden) params.set('hidden', '1');
+    return request(`/api/files/search?${params.toString()}`);
+  },
+  readFileText: (relPath, { headOnly = false } = {}) => {
+    const params = new URLSearchParams({ path: relPath });
+    if (headOnly) params.set('headOnly', '1');
+    return request(`/api/files/read?${params.toString()}`);
+  },
+  writeFileText: (relPath, content) =>
+    request('/api/files/write', { method: 'PUT', body: { path: relPath, content } }),
+  createFileEntry: (parentPath, name, isDir = false) =>
+    request('/api/files/create', { method: 'POST', body: { parentPath, name, isDir } }),
+  renameFileEntry: (relPath, newName) =>
+    request('/api/files/rename', { method: 'POST', body: { path: relPath, newName } }),
+  deleteFileEntry: (relPath) =>
+    request(`/api/files/delete?path=${encodeURIComponent(relPath)}`, { method: 'DELETE' }),
+  uploadWorkspaceFile: async (dirRel, file) => {
+    const response = await fetch('/api/files/upload', {
+      method: 'POST',
+      headers: {
+        'Content-Type': file.type || 'application/octet-stream',
+        'X-File-Dir': encodeURIComponent(dirRel || ''),
+        'X-File-Name': encodeURIComponent(file.name || 'upload.bin'),
+      },
+      body: file,
+    });
+    const text = await response.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {}
+    if (!response.ok) {
+      throw new Error(data?.error || `上传失败 (${response.status})`);
+    }
+    return data;
+  },
+  rawFileUrl: (relPath, { download = false, cacheBust = '' } = {}) => {
+    const params = new URLSearchParams({ path: relPath });
+    if (download) params.set('download', '1');
+    if (cacheBust) params.set('t', String(cacheBust));
+    return `/api/files/raw?${params.toString()}`;
+  },
+  serveFileUrl: (relPath, cacheBust = '') => {
+    const encoded = String(relPath || '')
+      .split('/')
+      .filter(Boolean)
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    return `/api/files/serve/${encoded}${cacheBust ? `?t=${encodeURIComponent(cacheBust)}` : ''}`;
+  },
+  // 原生 SSH Remote 工作区 & 端口转发 & VS Code 联动
+  getSshStatus: () => request('/api/ssh/status'),
+  listSshHosts: () => request('/api/ssh/hosts'),
+  saveSshHost: (payload) => request('/api/ssh/hosts', { method: 'POST', body: payload }),
+  deleteSshHost: (alias) =>
+    request(`/api/ssh/hosts/${encodeURIComponent(alias)}`, { method: 'DELETE' }),
+  testSshHost: (payload) => request('/api/ssh/test', { method: 'POST', body: payload }),
+  listRemoteDir: (payload) => request('/api/ssh/ls', { method: 'POST', body: payload }),
+  mkdirRemoteDir: (payload) => request('/api/ssh/mkdir', { method: 'POST', body: payload }),
+  connectSsh: (payload) => request('/api/ssh/connect', { method: 'POST', body: payload }),
+  disconnectSsh: () => request('/api/ssh/disconnect', { method: 'POST' }),
+  reconnectSsh: () => request('/api/ssh/reconnect', { method: 'POST' }),
+  listSshForwards: () => request('/api/ssh/forwards'),
+  addSshForward: (payload) => request('/api/ssh/forwards', { method: 'POST', body: payload }),
+  removeSshForward: (id) =>
+    request(`/api/ssh/forwards/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  scanRemotePorts: (payload = {}) =>
+    request('/api/ssh/scan-ports', { method: 'POST', body: payload }),
+  openInVsCode: (root = '') => request('/api/open-vscode', { method: 'POST', body: { root } }),
 };

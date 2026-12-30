@@ -1320,6 +1320,13 @@ function setSettings(patch) {
   ) {
     settings.permissionMode = patch.permissionMode;
   }
+  if (patch.filePreview && typeof patch.filePreview === 'object' && !Array.isArray(patch.filePreview)) {
+    const { normalizeLimits } = require('./files');
+    settings.filePreview = normalizeLimits({
+      ...(settings.filePreview || {}),
+      ...patch.filePreview,
+    });
+  }
   if (patch.projectRoot && typeof patch.projectRoot === 'string') {
     const nextRoot = path.resolve(patch.projectRoot);
     get().project.root = nextRoot;

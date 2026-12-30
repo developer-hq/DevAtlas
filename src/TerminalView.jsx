@@ -525,6 +525,12 @@ const TerminalView = React.forwardRef(function TerminalView(
       api
         .openLink(value, convIdRef.current)
         .then((res) => {
+          if (res?.openInPreview && res?.relPath) {
+            window.dispatchEvent(
+              new CustomEvent('devatlas:open-file', { detail: { relPath: res.relPath } })
+            );
+            return;
+          }
           const label = res?.name || formatLinkPreview(value, 48);
           onNotifyRef.current?.(tRef.current('terminal.linkOpened', { target: label }), 'ok');
         })
@@ -1168,6 +1174,24 @@ const TerminalView = React.forwardRef(function TerminalView(
                   }}
                 >
                   <span>📂 {IS_MAC ? t('terminal.ctx.revealMac') : t('terminal.ctx.revealWin')}</span>
+                </button>
+              )}
+              {ctxMenu.target && !/^https?:\/\//i.test(ctxMenu.target) && (
+                <button
+                  type="button"
+                  className="terminal-ctx-item"
+                  onClick={() => {
+                    const raw = String(ctxMenu.target || '')
+                      .replace(/#L?\d+(?:[-–]L?\d+)?$/i, '')
+                      .replace(/(?<=.{2}):\d+(?::\d+)?$/, '')
+                      .replace(/^\.\/+/, '');
+                    setCtxMenu(null);
+                    window.dispatchEvent(
+                      new CustomEvent('devatlas:open-file', { detail: { relPath: raw } })
+                    );
+                  }}
+                >
+                  <span>👁 {isEn ? 'Preview / Edit in DevAtlas' : '在内置预览器中打开'}</span>
                 </button>
               )}
               <button

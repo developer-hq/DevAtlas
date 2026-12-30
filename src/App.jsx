@@ -11,6 +11,9 @@ import CliSetupSuggestionModal from './CliSetupSuggestionModal.jsx';
 import RoadmapDrawer, { isRunLive } from './RoadmapDrawer.jsx';
 import { SkillLibraryModal, toggleSkillSelector } from './SkillLibraryPanel.jsx';
 import WorkspaceManagerModal from './WorkspaceManagerModal.jsx';
+import FileExplorer from './FileExplorer.jsx';
+import FilePreviewDrawer from './FilePreviewDrawer.jsx';
+import SshRemoteModal from './SshRemoteModal.jsx';
 import ConfirmDialog from './ConfirmDialog.jsx';
 import { confirmDialog } from './confirm.js';
 import { api, cliMeta, isValidCliType } from './api.js';
@@ -299,6 +302,34 @@ export default function App() {
   const [wsPopoverOpen, setWsPopoverOpen] = useState(false);
   const [wsConfirmStop, setWsConfirmStop] = useState(null);
   const [wsConfirmBusy, setWsConfirmBusy] = useState(false);
+  // 类 VS Code 文件浏览器 + 多格式安全预览（带大小/标签数/内存上限） + 原生 SSH / 端口转发
+  const [explorerOpen, setExplorerOpen] = useState(() => {
+    try {
+      return localStorage.getItem('devatlas.explorer.open') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [explorerWidth, setExplorerWidth] = useState(() => {
+    try {
+      const n = Number(localStorage.getItem('devatlas.explorer.width'));
+      return Number.isFinite(n) && n >= 200 && n <= 520 ? n : 258;
+    } catch {
+      return 258;
+    }
+  });
+  const [previewTabs, setPreviewTabs] = useState([]);
+  const [activePreviewPath, setActivePreviewPath] = useState('');
+  const [fileLimits, setFileLimits] = useState({
+    maxFileSizeKB: 2048,
+    maxPreviewHeadKB: 200,
+    maxPdfSizeMB: 25,
+    maxImageSizeMB: 15,
+    maxOpenTabs: 8,
+    maxMemoryMB: 32,
+  });
+  const [sshStatus, setSshStatus] = useState({ connected: false, session: null, forwards: [] });
+  const [sshModal, setSshModal] = useState({ open: false, tab: 'hosts' });
   const wsPopoverRef = useRef(null);
   const lastWsToastRef = useRef({ key: '', at: 0 });
   const toastTimer = useRef(null);
@@ -358,6 +389,8 @@ export default function App() {
         masterInfo,
         dispatchInfo,
         intakeHandoffInfo,
+        sshInfo,
+        fileLimitsInfo,
       ] = await Promise.all([
           api.getState(),
           api.getClaude(),
@@ -379,9 +412,25 @@ export default function App() {
           api.getMasterDispatches().catch(() => null),
           // Tier-1 入口需求澄清 Agent 递交队列。
           api.getIntakeHandoffs().catch(() => null),
+          // 原生 SSH 远端状态与端口转发。
+          api.getSshStatus().catch(() => null),
+          // 文件预览与内存上限配置。
+          api.getFileLimits().catch(() => null),
         ]);
       setState(next);
       setClaude(info);
+      if (sshInfo && sshInfo.ok) {
+        setSshStatus({
+          connected: Boolean(sshInfo.connected),
+          session: sshInfo.session || null,
+          forwards: Array.isArray(sshInfo.forwards) ? sshInfo.forwards : [],
+        });
+      }
+      if (fileLimitsInfo?.limits) {
+        setFileLimits((prev) => ({ ...prev, ...fileLimitsInfo.limits }));
+      } else if (next?.settings?.filePreview) {
+        setFileLimits((prev) => ({ ...prev, ...next.settings.filePreview }));
+      }
       if (masterInfo && Array.isArray(masterInfo.approvals)) {
         setMasterApprovals(masterInfo.approvals);
       } else if (Array.isArray(masterInfo)) {
@@ -615,6 +664,8 @@ export default function App() {
       setSelectedMasterAgentId('master-chat');
       manualStoppedRef.current.clear();
       autoStartedMasterRef.current.clear();
+      setPreviewTabs([]);
+      setActivePreviewPath('');
       setSelectedNodeId(null);
       setActiveConvId(null);
       setDockOpen(false);
@@ -838,6 +889,9 @@ export default function App() {
         if (message.type === 'intake-handoffs' && Array.isArray(message.handoffs)) {
           setIntakeHandoffs(message.handoffs);
         }
+        if (message.type === 'ssh-status' && message.status) {
+          setSshStatus(message.status);
+        }
         if (message.type === 'notice') notify(message.message, message.level === 'info' ? 'info' : 'error');
         if (message.type === 'conv-handoff' && message.convId) {
           setHandoffLocks((previous) => {
@@ -952,6 +1006,7 @@ export default function App() {
       if (event.key === 'Escape') {
         // 安装引导层级最高（z-index 390），先关它，再处理工作区 / Skill / 通知 / 设置 / 终端。
         if (cliSetupOpen) closeCliSetup();
+        else if (sshModal.open) setSshModal((prev) => ({ ...prev, open: false }));
         else if (wsConfirmStop) setWsConfirmStop(null);
         else if (wsModal.open) setWsModal((prev) => ({ ...prev, open: false }));
         else if (wsPopoverOpen) setWsPopoverOpen(false);
@@ -964,6 +1019,23 @@ export default function App() {
       if (event.key === '`' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
         setDockOpen((value) => !value);
+      }
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        !event.shiftKey &&
+        String(event.key).toLowerCase() === 'b'
+      ) {
+        const el = document.activeElement;
+        if (!el?.closest?.('input, textarea, select, .xterm-helper-textarea')) {
+          event.preventDefault();
+          setExplorerOpen((prev) => {
+            const next = !prev;
+            try {
+              localStorage.setItem('devatlas.explorer.open', next ? '1' : '0');
+            } catch {}
+            return next;
+          });
+        }
       }
       if (
         (event.ctrlKey || event.metaKey) &&
@@ -985,6 +1057,7 @@ export default function App() {
     roadmapFullscreen,
     settingsOpen,
     skillModal.open,
+    sshModal.open,
     wsConfirmStop,
     wsModal.open,
     wsPopoverOpen,
@@ -1506,6 +1579,208 @@ export default function App() {
       notify(error.message);
     }
   }, [notify]);
+
+  // ---------------- 文件浏览器 + 多格式安全预览（严格大小/标签数/内存上限） ----------------
+  const toggleExplorer = useCallback(() => {
+    setExplorerOpen((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('devatlas.explorer.open', next ? '1' : '0');
+      } catch {}
+      return next;
+    });
+  }, []);
+
+  const resizeExplorer = useCallback((nextWidth) => {
+    const clamped = Math.max(200, Math.min(520, Math.round(Number(nextWidth) || 258)));
+    setExplorerWidth(clamped);
+    try {
+      localStorage.setItem('devatlas.explorer.width', String(clamped));
+    } catch {}
+  }, []);
+
+  const enforcePreviewMemoryBudget = useCallback((list, keepPath, maxMemoryMB) => {
+    const capBytes = (Number(maxMemoryMB) || 32) * 1024 * 1024;
+    const calcBytes = (items) =>
+      items.reduce((sum, item) => {
+        let b = 0;
+        if (typeof item?.content === 'string') b += item.content.length * 2;
+        if (typeof item?.draft === 'string' && item.draft !== item.content) b += item.draft.length * 2;
+        return sum + b;
+      }, 0);
+    if (calcBytes(list) <= capBytes) return list;
+    const next = list.map((t) => ({ ...t }));
+    // 按 LRU 从最久未访问的干净非当前标签释放文本缓存，防止内存无限增长
+    const candidates = next
+      .filter((t) => t.relPath !== keepPath && !t.dirty && (t.content || t.draft))
+      .sort((a, b) => (a.lastAccess || 0) - (b.lastAccess || 0));
+    for (const target of candidates) {
+      if (calcBytes(next) <= capBytes) break;
+      target.content = '';
+      target.draft = '';
+      target.evicted = true;
+    }
+    return next;
+  }, []);
+
+  const openFileInPreview = useCallback(
+    async (relPathRaw) => {
+      const relPath = String(relPathRaw || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!relPath) return;
+      const name = relPath.split('/').pop() || relPath;
+      const now = Date.now();
+      const maxTabs = Math.max(2, Number(fileLimits.maxOpenTabs) || 8);
+
+      let needsLoad = true;
+      setPreviewTabs((prev) => {
+        const exists = prev.find((t) => t.relPath === relPath);
+        if (exists) {
+          needsLoad = Boolean(exists.evicted || exists.error);
+          return prev.map((t) =>
+            t.relPath === relPath
+              ? { ...t, lastAccess: now, loading: needsLoad ? true : t.loading, error: '' }
+              : t
+          );
+        }
+        let next = prev.slice();
+        if (next.length >= maxTabs) {
+          const cleanOldest = next
+            .filter((t) => !t.dirty)
+            .sort((a, b) => (a.lastAccess || 0) - (b.lastAccess || 0))[0];
+          const victim = cleanOldest || next[0];
+          if (victim) next = next.filter((t) => t.relPath !== victim.relPath);
+        }
+        next.push({
+          relPath,
+          name,
+          size: 0,
+          previewKind: 'code',
+          language: 'plaintext',
+          content: '',
+          draft: '',
+          dirty: false,
+          loading: true,
+          error: '',
+          evicted: false,
+          lastAccess: now,
+        });
+        return next;
+      });
+      setActivePreviewPath(relPath);
+
+      if (!needsLoad) return;
+      try {
+        const res = await api.readFileText(relPath);
+        setPreviewTabs((prev) => {
+          const updated = prev.map((t) =>
+            t.relPath === relPath
+              ? {
+                  ...t,
+                  ...res,
+                  draft: res.content || '',
+                  dirty: false,
+                  loading: false,
+                  error: '',
+                  evicted: false,
+                  lastAccess: Date.now(),
+                }
+              : t
+          );
+          return enforcePreviewMemoryBudget(updated, relPath, fileLimits.maxMemoryMB);
+        });
+      } catch (err) {
+        setPreviewTabs((prev) =>
+          prev.map((t) =>
+            t.relPath === relPath
+              ? { ...t, loading: false, error: err?.message || '读取文件失败' }
+              : t
+          )
+        );
+      }
+    },
+    [enforcePreviewMemoryBudget, fileLimits.maxMemoryMB, fileLimits.maxOpenTabs]
+  );
+
+  const selectPreviewTab = useCallback(
+    (relPath) => {
+      const hit = previewTabs.find((t) => t.relPath === relPath);
+      if (hit?.evicted) {
+        openFileInPreview(relPath);
+        return;
+      }
+      setActivePreviewPath(relPath);
+      setPreviewTabs((prev) =>
+        prev.map((t) => (t.relPath === relPath ? { ...t, lastAccess: Date.now() } : t))
+      );
+    },
+    [openFileInPreview, previewTabs]
+  );
+
+  const closePreviewTab = useCallback((relPath) => {
+    setPreviewTabs((prev) => {
+      const next = prev.filter((t) => t.relPath !== relPath);
+      setActivePreviewPath((cur) => {
+        if (cur !== relPath) return cur;
+        return next[next.length - 1]?.relPath || '';
+      });
+      return next;
+    });
+  }, []);
+
+  const closeAllPreviewTabs = useCallback(() => {
+    setPreviewTabs([]);
+    setActivePreviewPath('');
+  }, []);
+
+  const updatePreviewTab = useCallback(
+    (relPath, patch) => {
+      setPreviewTabs((prev) => {
+        const updated = prev.map((t) => (t.relPath === relPath ? { ...t, ...patch } : t));
+        return enforcePreviewMemoryBudget(updated, relPath, fileLimits.maxMemoryMB);
+      });
+    },
+    [enforcePreviewMemoryBudget, fileLimits.maxMemoryMB]
+  );
+
+  const evictPreviewMemory = useCallback(() => {
+    setPreviewTabs((prev) =>
+      prev.map((t) =>
+        t.relPath === activePreviewPath || t.dirty
+          ? t
+          : { ...t, content: '', draft: '', evicted: true }
+      )
+    );
+    notify(isEnglishNow() ? 'Released inactive preview buffers' : '已释放非当前标签的内存缓存', 'ok');
+  }, [activePreviewPath, notify]);
+
+  const saveFileLimits = useCallback(
+    async (nextLimits) => {
+      try {
+        const res = await api.updateFileLimits(nextLimits);
+        if (res?.limits) {
+          setFileLimits(res.limits);
+          setPreviewTabs((prev) =>
+            enforcePreviewMemoryBudget(prev, activePreviewPath, res.limits.maxMemoryMB)
+          );
+        }
+        notify(isEnglishNow() ? 'Preview & memory limits saved' : '已保存文件预览与内存上限设置', 'ok');
+      } catch (err) {
+        notify(err.message || '保存上限失败', 'error');
+      }
+    },
+    [activePreviewPath, enforcePreviewMemoryBudget, notify]
+  );
+
+  // 终端 Ctrl+Click（SSH 远端模式）或右键「在内置预览器中打开」直达文件预览器
+  useEffect(() => {
+    const onOpenFileEvent = (event) => {
+      const relPath = event?.detail?.relPath;
+      if (!relPath) return;
+      openFileInPreview(relPath);
+    };
+    window.addEventListener('devatlas:open-file', onOpenFileEvent);
+    return () => window.removeEventListener('devatlas:open-file', onOpenFileEvent);
+  }, [openFileInPreview]);
 
   // 切入主控或某个入口 Agent 时，若尚未运行则自动启动，无需再手动点一次启动按钮。
   const selectMasterAgent = useCallback(
@@ -2653,6 +2928,9 @@ export default function App() {
                                 <span className="ws-popover-info">
                                   <span className="ws-popover-name-row">
                                     <span className="ws-popover-name">{ws.name}</span>
+                                    {ws.kind === 'ssh' && (
+                                      <span className="ws-popover-ssh-pill">SSH</span>
+                                    )}
                                     {isCurrent && (
                                       <span className="ws-popover-active-pill">
                                         {t('workspace.activeBadge')}
@@ -2689,6 +2967,9 @@ export default function App() {
                                 <span className="ws-popover-info">
                                   <span className="ws-popover-name-row">
                                     <span className="ws-popover-name">{ws.name}</span>
+                                    {ws.kind === 'ssh' && (
+                                      <span className="ws-popover-ssh-pill">SSH</span>
+                                    )}
                                     {isCurrent && (
                                       <span className="ws-popover-active-pill">
                                         {t('workspace.activeBadge')}
@@ -2711,6 +2992,26 @@ export default function App() {
                         onClick={quickOpenFolder}
                       >
                         <span>📂 {t('workspace.popover.openFolder')}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-popover-action"
+                        onClick={() => {
+                          setWsPopoverOpen(false);
+                          setSshModal({ open: true, tab: 'hosts' });
+                        }}
+                      >
+                        <span>🌐 {isEn ? 'Connect SSH Remote…' : '连接 SSH 远端服务器…'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ws-popover-action"
+                        onClick={() => {
+                          setWsPopoverOpen(false);
+                          setSshModal({ open: true, tab: 'ports' });
+                        }}
+                      >
+                        <span>🔀 {isEn ? 'SSH Port Forwarding…' : 'SSH 端口转发管理…'}</span>
                       </button>
                       <button
                         type="button"
@@ -2759,6 +3060,46 @@ export default function App() {
         </button>
 
         <div className="top-actions">
+          <button
+            type="button"
+            className={`btn tiny fe-top-btn ${explorerOpen ? 'active' : ''}`}
+            data-testid="topbar-explorer-btn"
+            onClick={toggleExplorer}
+            title={isEn ? 'Toggle File Explorer (Ctrl+B)' : '展开/收起文件浏览器 (Ctrl+B)'}
+          >
+            📁 {isEn ? 'Files' : '文件'}
+          </button>
+          <button
+            type="button"
+            className={`btn tiny ssh-top-btn ${
+              sshStatus?.session?.status === 'connected'
+                ? 'is-connected'
+                : sshStatus?.session
+                  ? 'is-disconnected'
+                  : ''
+            }`}
+            data-testid="topbar-ssh-btn"
+            onClick={() => setSshModal({ open: true, tab: 'hosts' })}
+            title={
+              sshStatus?.session
+                ? `SSH: ${sshStatus.session.host}:${sshStatus.session.remoteRoot}`
+                : isEn
+                  ? 'Connect to SSH Remote Server & Port Forwarding'
+                  : '原生 SSH 远端工作区与端口转发'
+            }
+          >
+            🌐{' '}
+            {sshStatus?.session?.host
+              ? `SSH: ${sshStatus.session.host}`
+              : isEn
+                ? 'SSH Remote'
+                : 'SSH 远程'}
+            {(sshStatus?.forwards || []).filter((f) => f.status === 'active').length > 0 && (
+              <span className="ssh-top-fwd-badge">
+                🔀{(sshStatus.forwards || []).filter((f) => f.status === 'active').length}
+              </span>
+            )}
+          </button>
           <button
             className="btn tiny skill-top-btn"
             data-testid="topbar-skill-btn"
@@ -2834,6 +3175,19 @@ export default function App() {
         style={{ '--roadmap-offset': roadmapOffset }}
       >
         <main className="workspace">
+        <FileExplorer
+          open={explorerOpen}
+          width={explorerWidth}
+          onResizeWidth={resizeExplorer}
+          projectName={state.project?.name}
+          projectRoot={state.project?.root}
+          sshSession={sshStatus?.session || null}
+          activeFilePath={activePreviewPath}
+          onOpenFile={openFileInPreview}
+          onOpenSshModal={() => setSshModal({ open: true, tab: 'hosts' })}
+          onClose={toggleExplorer}
+          onNotify={notify}
+        />
         <ReactFlowProvider>
           <div className="canvas-wrap">
             <Canvas
@@ -2894,6 +3248,18 @@ export default function App() {
               onAddTodoGroup={addTodoGroup}
               onRenameTodoGroup={renameTodoGroup}
               onDeleteTodoGroup={deleteTodoGroup}
+            />
+            <FilePreviewDrawer
+              tabs={previewTabs}
+              activePath={activePreviewPath}
+              limits={fileLimits}
+              onSelectTab={selectPreviewTab}
+              onCloseTab={closePreviewTab}
+              onCloseAll={closeAllPreviewTabs}
+              onUpdateTab={updatePreviewTab}
+              onEvictMemory={evictPreviewMemory}
+              onSaveLimits={saveFileLimits}
+              onNotify={notify}
             />
           </div>
         </ReactFlowProvider>
@@ -3053,6 +3419,34 @@ export default function App() {
         onWorkspaceSwitched={applyWorkspaceSwitch}
         onNotify={notify}
         onClose={() => setWsModal((prev) => ({ ...prev, open: false }))}
+      />
+
+      <SshRemoteModal
+        open={sshModal.open}
+        initialTab={sshModal.tab}
+        sshStatus={sshStatus}
+        onStatusChange={(next) => {
+          if (next) {
+            setSshStatus({
+              connected: Boolean(next.connected),
+              session: next.session || null,
+              forwards: Array.isArray(next.forwards) ? next.forwards : [],
+            });
+          }
+        }}
+        onConnected={(res) => {
+          if (res?.session) {
+            setSshStatus((prev) => ({ ...prev, connected: true, session: res.session }));
+          }
+          setExplorerOpen(true);
+          applyWorkspaceSwitch({ workspace: res?.workspace });
+        }}
+        onDisconnected={(res) => {
+          setSshStatus((prev) => ({ ...prev, connected: false, session: null }));
+          applyWorkspaceSwitch({ workspace: res?.workspace });
+        }}
+        onNotify={notify}
+        onClose={() => setSshModal((prev) => ({ ...prev, open: false }))}
       />
 
       {wsConfirmStop && (
