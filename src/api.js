@@ -394,4 +394,5 @@ export const api = {
   scanRemotePorts: (payload = {}) =>
     request('/api/ssh/scan-ports', { method: 'POST', body: payload }),
   openInVsCode: (root = '') => request('/api/open-vscode', { method: 'POST', body: { root } }),
+  openNewWindow: (payload = {}) => request('/api/windows/new', { method: 'POST', body: payload }),
 };

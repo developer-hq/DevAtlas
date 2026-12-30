@@ -29,6 +29,7 @@ export default function SshRemoteModal({
   onConnected,
   onDisconnected,
   onStatusChange,
+  onOpenInNewWindow,
   onNotify,
   onClose,
 }) {
@@ -523,20 +524,48 @@ export default function SshRemoteModal({
 
                   <div className="ssh-browser-foot">
                     <code>{remotePath}</code>
-                    <button
-                      type="button"
-                      className="btn primary"
-                      disabled={connecting || !remotePath}
-                      onClick={() => handleConnectRemote(browsingHost, remotePath)}
-                    >
-                      {connecting
-                        ? isEn
-                          ? 'Bootstrapping Remote Server…'
-                          : '正在引导并连接远端 DevAtlas…'
-                        : isEn
-                          ? 'Open Remote Workspace'
-                          : '以此目录打开 SSH 工作区'}
-                    </button>
+                    <div className="ssh-browser-foot-btns">
+                      {onOpenInNewWindow && (
+                        <button
+                          type="button"
+                          className="btn"
+                          disabled={connecting || !remotePath}
+                          data-testid="ssh-open-newwin-btn"
+                          onClick={() => {
+                            onOpenInNewWindow({
+                              ssh: {
+                                alias: browsingHost.alias,
+                                host: browsingHost.alias || browsingHost.hostName,
+                                hostName: browsingHost.hostName,
+                                user: browsingHost.user,
+                                port: browsingHost.port,
+                                identityFile: browsingHost.identityFile,
+                                proxyJump: browsingHost.proxyJump,
+                                password: browsingHost.password || passwordInput || '',
+                                remoteRoot: remotePath || '~',
+                              },
+                            });
+                            onClose?.();
+                          }}
+                        >
+                          🪟 {isEn ? 'Open in New Window' : '在新窗口打开'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn primary"
+                        disabled={connecting || !remotePath}
+                        onClick={() => handleConnectRemote(browsingHost, remotePath)}
+                      >
+                        {connecting
+                          ? isEn
+                            ? 'Bootstrapping Remote Server…'
+                            : '正在引导并连接远端 DevAtlas…'
+                          : isEn
+                            ? 'Open Remote Workspace'
+                            : '当前窗口打开'}
+                      </button>
+                    </div>
                   </div>
                 </div>
               ) : (

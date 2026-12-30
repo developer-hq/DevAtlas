@@ -36,7 +36,7 @@ function formatRelativeTime(iso, t) {
 }
 
 function FolderBrowserOverlay({ initialPath, onSelect, onClose }) {
-  const { t } = useI18n();
+  const { t, isEn } = useI18n();
   const [current, setCurrent] = useState(initialPath || '');
   const [parent, setParent] = useState('');
   const [roots, setRoots] = useState([]);
@@ -220,10 +220,11 @@ export default function WorkspaceManagerModal({
   loading = false,
   onRefresh,
   onWorkspaceSwitched,
+  onOpenInNewWindow,
   onNotify,
   onClose,
 }) {
-  const { t } = useI18n();
+  const { t, isEn } = useI18n();
   const isDesktop = Boolean(typeof window !== 'undefined' && window.devatlasDesktop?.isDesktop);
 
   const [tab, setTab] = useState(initialTab);
@@ -701,6 +702,22 @@ export default function WorkspaceManagerModal({
                                 onClick={() => handleActivate(ws)}
                               >
                                 {busyId === ws.id ? t('workspace.switching') : t('workspace.switch')}
+                              </button>
+                            )}
+                            {onOpenInNewWindow && (
+                              <button
+                                type="button"
+                                className="btn tiny"
+                                disabled={ws.exists === false}
+                                title={isEn ? 'Open in New Window' : '在新窗口打开'}
+                                onClick={() => {
+                                  onOpenInNewWindow(
+                                    ws.kind === 'ssh' ? { ssh: ws.ssh } : { projectRoot: ws.root }
+                                  );
+                                  onClose?.();
+                                }}
+                              >
+                                ⧉ {isEn ? 'New Win' : '新窗口'}
                               </button>
                             )}
                             <button

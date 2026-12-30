@@ -324,6 +324,7 @@ function isLocalGatewayOnlyRoute(pathname) {
   if (!pathname || !pathname.startsWith('/api/')) return true;
   if (pathname === '/api/health') return true;
   if (pathname === '/api/open-vscode') return true;
+  if (pathname === '/api/windows/new') return true;
   if (pathname === '/api/workspaces' || pathname.startsWith('/api/workspaces/')) return true;
   if (pathname === '/api/ssh' || pathname.startsWith('/api/ssh/')) return true;
   if (pathname === '/api/fs' || pathname.startsWith('/api/fs/')) return true;
@@ -349,6 +350,8 @@ async function startServer(options = {}) {
     typeof options.onRevealPath === 'function' ? options.onRevealPath : null;
   const onOpenExternal =
     typeof options.onOpenExternal === 'function' ? options.onOpenExternal : null;
+  const onNewWindow =
+    typeof options.onNewWindow === 'function' ? options.onNewWindow : null;
 
   const initialWorkspace = workspaces.resolveStartupWorkspace({
     initialRoot: options.initialRoot || remoteRootArg || null,
@@ -2874,6 +2877,24 @@ async function startServer(options = {}) {
           res.json({ ok: true, ports });
         } catch (error) {
           res.status(400).json({ ok: false, error: error.message || String(error) });
+        }
+      })
+    );
+
+    app.post(
+      '/api/windows/new',
+      asyncRoute(async (req, res) => {
+        if (!onNewWindow) {
+          return res.status(400).json({
+            ok: false,
+            error: '当前运行在浏览器模式，请直接在浏览器新建标签页或在桌面端使用多窗口',
+          });
+        }
+        try {
+          const result = await onNewWindow(req.body || {});
+          res.json(result || { ok: true });
+        } catch (error) {
+          res.status(500).json({ ok: false, error: error.message || String(error) });
         }
       })
     );

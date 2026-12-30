@@ -751,6 +751,74 @@ export default function App() {
     setWsModal({ open: true, tab: 'open' });
   }, [applyWorkspaceSwitch, notify, state?.project?.root]);
 
+  const openInNewWindow = useCallback(
+    async (opts = {}) => {
+      setWsPopoverOpen(false);
+      try {
+        if (typeof window !== 'undefined' && typeof window.devatlasDesktop?.openNewWindow === 'function') {
+          const res = await window.devatlasDesktop.openNewWindow(opts);
+          if (res && res.ok === false) throw new Error(res.error || '打开新窗口失败');
+          notify(isEnglishNow() ? 'Opening new DevAtlas window…' : '正在打开新的 DevAtlas 窗口…', 'ok');
+          return;
+        }
+        try {
+          await api.openNewWindow(opts);
+          notify(isEnglishNow() ? 'Opening new DevAtlas window…' : '正在打开新的 DevAtlas 窗口…', 'ok');
+        } catch {
+          window.open(window.location.origin, '_blank', 'noopener');
+        }
+      } catch (err) {
+        notify(err?.message || '打开新窗口失败', 'error');
+      }
+    },
+    [notify]
+  );
+
+  // 若本窗口是通过「在新窗口打开 SSH 远端」拉起的（URL 带 ?autoSsh=...），启动后自动连接远端工作区。
+  const autoSshRanRef = useRef(false);
+  useEffect(() => {
+    if (autoSshRanRef.current) return;
+    let encoded = '';
+    try {
+      const params = new URLSearchParams(window.location.search || '');
+      encoded = params.get('autoSsh') || '';
+    } catch {}
+    if (!encoded) return;
+    autoSshRanRef.current = true;
+    try {
+      const cleanUrl = window.location.pathname;
+      window.history.replaceState({}, '', cleanUrl);
+    } catch {}
+    let sshPayload = null;
+    try {
+      const std = encoded.replace(/-/g, '+').replace(/_/g, '/');
+      const bin = atob(std);
+      const bytes = Uint8Array.from(bin, (c) => c.charCodeAt(0));
+      sshPayload = JSON.parse(new TextDecoder().decode(bytes));
+    } catch {
+      return;
+    }
+    if (!sshPayload || (!sshPayload.host && !sshPayload.alias && !sshPayload.hostName)) return;
+    notify(
+      isEnglishNow()
+        ? `Connecting to SSH ${sshPayload.host || sshPayload.hostName}:${sshPayload.remoteRoot || '~'}…`
+        : `正在连接 SSH 远端 ${sshPayload.host || sshPayload.hostName}:${sshPayload.remoteRoot || '~'}…`,
+      'info'
+    );
+    api
+      .connectSsh({ ...sshPayload, stopRunning: true })
+      .then((res) => {
+        if (res?.session) {
+          setSshStatus((prev) => ({ ...prev, connected: true, session: res.session }));
+        }
+        setExplorerOpen(true);
+        applyWorkspaceSwitchRef.current?.({ workspace: res?.workspace });
+      })
+      .catch((err) => {
+        notify(err?.message || '新窗口连接 SSH 失败', 'error');
+      });
+  }, [notify]);
+
   const applyWorkspaceSwitchRef = useRef(applyWorkspaceSwitch);
   applyWorkspaceSwitchRef.current = applyWorkspaceSwitch;
 
@@ -1040,6 +1108,14 @@ export default function App() {
       if (
         (event.ctrlKey || event.metaKey) &&
         event.shiftKey &&
+        String(event.key).toLowerCase() === 'n'
+      ) {
+        event.preventDefault();
+        openInNewWindow({});
+      }
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.shiftKey &&
         String(event.key).toLowerCase() === 'o'
       ) {
         event.preventDefault();
@@ -1053,6 +1129,7 @@ export default function App() {
     cliSetupOpen,
     closeCliSetup,
     dockOpen,
+    openInNewWindow,
     previewNotif,
     roadmapFullscreen,
     settingsOpen,
@@ -2914,32 +2991,49 @@ export default function App() {
                           {pinnedWs.map((ws) => {
                             const isCurrent = Boolean(ws.active || ws.id === workspaceData.activeId);
                             return (
-                              <button
+                              <div
                                 key={ws.id}
-                                type="button"
-                                className={`ws-popover-item ${isCurrent ? 'is-active' : ''}`}
-                                onClick={() => quickSwitchWorkspace(ws)}
-                                title={ws.root}
+                                className={`ws-popover-row ${isCurrent ? 'is-active' : ''}`}
                               >
-                                <span
-                                  className="ws-popover-dot"
-                                  style={{ background: ws.color || '#e8b45f' }}
-                                />
-                                <span className="ws-popover-info">
-                                  <span className="ws-popover-name-row">
-                                    <span className="ws-popover-name">{ws.name}</span>
-                                    {ws.kind === 'ssh' && (
-                                      <span className="ws-popover-ssh-pill">SSH</span>
-                                    )}
-                                    {isCurrent && (
-                                      <span className="ws-popover-active-pill">
-                                        {t('workspace.activeBadge')}
-                                      </span>
-                                    )}
+                                <button
+                                  type="button"
+                                  className={`ws-popover-item ${isCurrent ? 'is-active' : ''}`}
+                                  onClick={() => quickSwitchWorkspace(ws)}
+                                  title={ws.root}
+                                >
+                                  <span
+                                    className="ws-popover-dot"
+                                    style={{ background: ws.color || '#e8b45f' }}
+                                  />
+                                  <span className="ws-popover-info">
+                                    <span className="ws-popover-name-row">
+                                      <span className="ws-popover-name">{ws.name}</span>
+                                      {ws.kind === 'ssh' && (
+                                        <span className="ws-popover-ssh-pill">SSH</span>
+                                      )}
+                                      {isCurrent && (
+                                        <span className="ws-popover-active-pill">
+                                          {t('workspace.activeBadge')}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="ws-popover-path">{ws.root}</span>
                                   </span>
-                                  <span className="ws-popover-path">{ws.root}</span>
-                                </span>
-                              </button>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ws-popover-newwin"
+                                  title={isEn ? 'Open in New Window' : '在新窗口打开'}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openInNewWindow(
+                                      ws.kind === 'ssh' ? { ssh: ws.ssh } : { projectRoot: ws.root }
+                                    );
+                                  }}
+                                >
+                                  ⧉
+                                </button>
+                              </div>
                             );
                           })}
                         </div>
@@ -2953,32 +3047,49 @@ export default function App() {
                           recentWs.map((ws) => {
                             const isCurrent = Boolean(ws.active || ws.id === workspaceData.activeId);
                             return (
-                              <button
+                              <div
                                 key={ws.id}
-                                type="button"
-                                className={`ws-popover-item ${isCurrent ? 'is-active' : ''}`}
-                                onClick={() => quickSwitchWorkspace(ws)}
-                                title={ws.root}
+                                className={`ws-popover-row ${isCurrent ? 'is-active' : ''}`}
                               >
-                                <span
-                                  className="ws-popover-dot"
-                                  style={{ background: ws.color || '#e8b45f' }}
-                                />
-                                <span className="ws-popover-info">
-                                  <span className="ws-popover-name-row">
-                                    <span className="ws-popover-name">{ws.name}</span>
-                                    {ws.kind === 'ssh' && (
-                                      <span className="ws-popover-ssh-pill">SSH</span>
-                                    )}
-                                    {isCurrent && (
-                                      <span className="ws-popover-active-pill">
-                                        {t('workspace.activeBadge')}
-                                      </span>
-                                    )}
+                                <button
+                                  type="button"
+                                  className={`ws-popover-item ${isCurrent ? 'is-active' : ''}`}
+                                  onClick={() => quickSwitchWorkspace(ws)}
+                                  title={ws.root}
+                                >
+                                  <span
+                                    className="ws-popover-dot"
+                                    style={{ background: ws.color || '#e8b45f' }}
+                                  />
+                                  <span className="ws-popover-info">
+                                    <span className="ws-popover-name-row">
+                                      <span className="ws-popover-name">{ws.name}</span>
+                                      {ws.kind === 'ssh' && (
+                                        <span className="ws-popover-ssh-pill">SSH</span>
+                                      )}
+                                      {isCurrent && (
+                                        <span className="ws-popover-active-pill">
+                                          {t('workspace.activeBadge')}
+                                        </span>
+                                      )}
+                                    </span>
+                                    <span className="ws-popover-path">{ws.root}</span>
                                   </span>
-                                  <span className="ws-popover-path">{ws.root}</span>
-                                </span>
-                              </button>
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ws-popover-newwin"
+                                  title={isEn ? 'Open in New Window' : '在新窗口打开'}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    openInNewWindow(
+                                      ws.kind === 'ssh' ? { ssh: ws.ssh } : { projectRoot: ws.root }
+                                    );
+                                  }}
+                                >
+                                  ⧉
+                                </button>
+                              </div>
                             );
                           })
                         )}
@@ -2986,6 +3097,15 @@ export default function App() {
                     </div>
 
                     <div className="ws-popover-actions">
+                      <button
+                        type="button"
+                        className="ws-popover-action"
+                        data-testid="ws-new-window-btn"
+                        onClick={() => openInNewWindow({})}
+                      >
+                        <span>🪟 {isEn ? 'New Window' : '新建独立窗口'}</span>
+                        <span className="ws-popover-kbd">{MOD_KEY}Shift+N</span>
+                      </button>
                       <button
                         type="button"
                         className="ws-popover-action"
@@ -3118,32 +3238,12 @@ export default function App() {
           <button className="btn tiny" onClick={() => openWorkdoc(null, 'global')} title={t('topbar.globalWorkdocTip')}>
             {t('topbar.globalWorkdoc')}
           </button>
-          <button className="btn tiny ai-btn" onClick={() => openAI('group')} title={t('topbar.aiGenerateTip')}>
-            {t('topbar.aiGenerate')}
-          </button>
           <button className="btn tiny" onClick={() => addNode({ x: 180, y: 160 })}>
             {t('topbar.addGroup')}
           </button>
           <button className={`btn tiny terminal-toggle ${dockOpen ? 'active' : ''}`} onClick={toggleDock}>
             {t('topbar.terminal')}
             {runningCount > 0 && <span className="run-badge">{runningCount}</span>}
-          </button>
-          <button
-            type="button"
-            className={`btn tiny master-top-btn ${
-              inspectorOpen && rightTab === 'master' ? 'active' : ''
-            }`}
-            data-testid="topbar-master-chat"
-            title={t('topbar.masterChatTip')}
-            onClick={() => {
-              setInspectorOpen(true);
-              changeRightTab('master');
-            }}
-          >
-            ⚡ {t('topbar.masterChat')}
-            {pendingMasterCount > 0 && (
-              <span className="master-top-badge">{pendingMasterCount}</span>
-            )}
           </button>
           <button
             className={`icon-btn ${inspectorOpen ? 'active' : ''}`}
@@ -3417,6 +3517,7 @@ export default function App() {
         loading={workspacesLoading}
         onRefresh={refreshWorkspaces}
         onWorkspaceSwitched={applyWorkspaceSwitch}
+        onOpenInNewWindow={openInNewWindow}
         onNotify={notify}
         onClose={() => setWsModal((prev) => ({ ...prev, open: false }))}
       />
@@ -3445,6 +3546,7 @@ export default function App() {
           setSshStatus((prev) => ({ ...prev, connected: false, session: null }));
           applyWorkspaceSwitch({ workspace: res?.workspace });
         }}
+        onOpenInNewWindow={openInNewWindow}
         onNotify={notify}
         onClose={() => setSshModal((prev) => ({ ...prev, open: false }))}
       />

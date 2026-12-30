@@ -9216,3 +9216,51 @@ body.is-resizing-inspector {
   align-items: center;
   gap: 6px;
 }
+
+.ssh-browser-foot-btns {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+/* Workspace popover multi-window row */
+.ws-popover-row {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 7px;
+}
+
+.ws-popover-row .ws-popover-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-popover-newwin {
+  flex: 0 0 26px;
+  width: 26px;
+  height: 26px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--dim);
+  font-size: 11px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.55;
+  transition: opacity 0.12s, background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.ws-popover-row:hover .ws-popover-newwin,
+.ws-popover-newwin:hover {
+  opacity: 1;
+}
+
+.ws-popover-newwin:hover {
+  background: rgba(98, 198, 201, 0.14);
+  border-color: rgba(98, 198, 201, 0.45);
+  color: #8fe0e3;
+}

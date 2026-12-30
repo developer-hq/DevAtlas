@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('devatlasDesktop', {
   hasCustomTitlebar: process.platform === 'win32' || process.platform === 'darwin',
   popupMenu: (pos = {}) => ipcRenderer.invoke('devatlas:popup-menu', pos || {}),
   pickDirectory: (opts = {}) => ipcRenderer.invoke('devatlas:pick-directory', opts || {}),
+  openNewWindow: (opts = {}) => ipcRenderer.invoke('devatlas:open-new-window', opts || {}),
   openPath: (dirPath) => ipcRenderer.invoke('devatlas:open-path', dirPath),
   setTitle: (title) => {
     if (typeof title === 'string' && title.trim()) {

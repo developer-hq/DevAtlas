@@ -3,17 +3,16 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { spawn } = require('child_process');
 const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, shell } = require('electron');
 const { hydrateEnvironment } = require('./env');
 
 // Hydrate login-shell PATH & locale before starting the backend server
 hydrateEnvironment();
 
-const gotSingleInstanceLock = app.requestSingleInstanceLock();
-if (!gotSingleInstanceLock) {
-  app.quit();
-  process.exit(0);
-}
+// Multi-window support (VS Code style): each DevAtlas window runs its own isolated
+// backend server on an auto-assigned port so users can keep multiple local projects
+// and SSH remote servers open side-by-side simultaneously.
 
 const DEFAULTS = {
   width: 1440,
@@ -39,12 +38,32 @@ function getWindowStatePath() {
   return path.join(getDevAtlasHome(), 'window-state.json');
 }
 
+function extractFlagValue(argv, flag) {
+  if (!Array.isArray(argv)) return '';
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = String(argv[i] || '');
+    if (arg === flag && argv[i + 1]) return String(argv[i + 1]);
+    if (arg.startsWith(`${flag}=`)) return arg.slice(flag.length + 1);
+  }
+  return '';
+}
+
 function extractDirFromArgv(argv) {
   if (!Array.isArray(argv)) return null;
+  const flagged = extractFlagValue(argv, '--project');
+  if (flagged) {
+    try {
+      const resolved = path.resolve(flagged);
+      if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) return resolved;
+    } catch {}
+  }
   const startIdx = app.isPackaged ? 1 : 2;
   for (let i = startIdx; i < argv.length; i += 1) {
     const arg = argv[i];
-    if (!arg || arg.startsWith('-')) continue;
+    if (!arg || arg.startsWith('-')) {
+      if (['--project', '--ssh-json', '--offset-x', '--offset-y'].includes(arg)) i += 1;
+      continue;
+    }
     try {
       const resolved = path.resolve(arg);
       if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
@@ -55,6 +74,37 @@ function extractDirFromArgv(argv) {
     }
   }
   return null;
+}
+
+function spawnNewWindow(opts = {}) {
+  const args = app.isPackaged ? [] : [app.getAppPath()];
+  args.push('--new-window');
+  if (opts.projectRoot && typeof opts.projectRoot === 'string') {
+    args.push('--project', opts.projectRoot);
+  }
+  if (opts.ssh && typeof opts.ssh === 'object') {
+    try {
+      const encoded = Buffer.from(JSON.stringify(opts.ssh), 'utf8').toString('base64url');
+      args.push('--ssh-json', encoded);
+    } catch {}
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    try {
+      const bounds = mainWindow.getNormalBounds();
+      args.push('--offset-x', String(bounds.x + 36), '--offset-y', String(bounds.y + 36));
+    } catch {}
+  }
+  const env = { ...process.env };
+  // Clear fixed PORT & DEVATLAS_PROJECT so the new window auto-picks a free port & target workspace.
+  delete env.PORT;
+  delete env.DEVATLAS_PROJECT;
+  const child = spawn(process.execPath, args, {
+    detached: true,
+    stdio: 'ignore',
+    env,
+  });
+  child.unref();
+  return { ok: true, pid: child.pid };
 }
 
 function resolveAppIcon() {
@@ -218,6 +268,12 @@ function buildAppMenu() {
       label: 'Workspace',
       submenu: [
         {
+          label: 'New Window',
+          accelerator: 'CmdOrCtrl+Shift+N',
+          click: () => spawnNewWindow({}),
+        },
+        { type: 'separator' },
+        {
           label: 'Open Workspace Folder…',
           accelerator: 'CmdOrCtrl+O',
           click: () => sendMenuAction('open-workspace'),
@@ -308,6 +364,14 @@ function registerIpcHandlers() {
     return result.filePaths[0];
   });
 
+  ipcMain.handle('devatlas:open-new-window', async (_event, opts = {}) => {
+    try {
+      return spawnNewWindow(opts || {});
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
   ipcMain.handle('devatlas:open-path', async (_event, dirPath) => {
     if (!dirPath) return { ok: false, error: 'Path is required' };
     try {
@@ -343,6 +407,17 @@ function registerIpcHandlers() {
 
 function createMainWindow(targetUrl) {
   const state = loadWindowState();
+  const offX = Number(extractFlagValue(process.argv, '--offset-x'));
+  const offY = Number(extractFlagValue(process.argv, '--offset-y'));
+  if (
+    Number.isFinite(offX) &&
+    Number.isFinite(offY) &&
+    isRectVisibleOnAnyDisplay({ x: offX, y: offY, width: state.width, height: state.height })
+  ) {
+    state.x = offX;
+    state.y = offY;
+    state.isMaximized = false;
+  }
   const icon = resolveAppIcon();
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
@@ -548,6 +623,7 @@ app.whenReady().then(async () => {
 
     const isDev = !app.isPackaged && process.env.DEVATLAS_ELECTRON_DEV === '1';
     const initialRoot = extractDirFromArgv(process.argv) || process.env.DEVATLAS_PROJECT || undefined;
+    const sshBootB64 = extractFlagValue(process.argv, '--ssh-json');
 
     const { startServer } = require('../server/index');
     srv = await startServer({
@@ -558,6 +634,7 @@ app.whenReady().then(async () => {
       isDesktop: true,
       initialRoot,
       onFocusRequest: focusMainWindow,
+      onNewWindow: (opts) => spawnNewWindow(opts || {}),
       onOpenPath: async (filePath) => {
         const err = await shell.openPath(String(filePath));
         if (err) throw new Error(err);
@@ -570,7 +647,8 @@ app.whenReady().then(async () => {
       },
     });
 
-    const targetUrl = isDev && process.env.DEVATLAS_VITE_URL ? process.env.DEVATLAS_VITE_URL : srv.url;
+    const baseUrl = isDev && process.env.DEVATLAS_VITE_URL ? process.env.DEVATLAS_VITE_URL : srv.url;
+    const targetUrl = sshBootB64 ? `${baseUrl}/?autoSsh=${encodeURIComponent(sshBootB64)}` : baseUrl;
     createMainWindow(targetUrl);
   } catch (err) {
     console.error('[DevAtlas] Failed to start desktop app:', err);
