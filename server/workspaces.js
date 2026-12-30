@@ -648,9 +648,19 @@ function resolveStartupWorkspace({ initialRoot = null, isDesktop = false } = {})
       return activateWorkspace(active.id);
     }
   }
-  const latestLocal = reg.workspaces.find((w) => w && w.kind !== 'ssh' && isDir(w.root));
-  if (latestLocal) {
-    return activateWorkspace(latestLocal.id);
+  const defaultRootKey = pathKey(getDefaultWorkspaceRoot());
+  const localCandidates = reg.workspaces
+    .filter((w) => w && w.kind !== 'ssh' && isDir(w.root))
+    .sort((a, b) => {
+      const aIsDefault = pathKey(a.root) === defaultRootKey ? 1 : 0;
+      const bIsDefault = pathKey(b.root) === defaultRootKey ? 1 : 0;
+      if (aIsDefault !== bIsDefault) return aIsDefault - bIsDefault;
+      const at = Date.parse(a.lastOpenedAt || a.createdAt || '') || 0;
+      const bt = Date.parse(b.lastOpenedAt || b.createdAt || '') || 0;
+      return bt - at;
+    });
+  if (localCandidates.length > 0) {
+    return activateWorkspace(localCandidates[0].id);
   }
 
   // 2) Non-desktop dev mode from repo root if repo has .devatlas or data/state.json

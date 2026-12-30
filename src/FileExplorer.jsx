@@ -571,9 +571,23 @@ export default function FileExplorer({
         />
 
         {sshSession && (
-          <div className="fe-ssh-strip" onClick={onOpenSshModal} title={sshSession.remoteRoot}>
+          <div
+            className={`fe-ssh-strip ${sshSession.status !== 'connected' ? 'is-offline' : ''}`}
+            onClick={onOpenSshModal}
+            title={
+              sshSession.status !== 'connected'
+                ? `${sshSession.error || 'SSH 未连接'}（点击打开 SSH 重连）`
+                : sshSession.remoteRoot
+            }
+          >
             <span className={`fe-ssh-dot is-${sshSession.status || 'connected'}`} />
-            <strong>SSH: {sshSession.host}</strong>
+            <strong>
+              {sshSession.status !== 'connected'
+                ? isEn
+                  ? `SSH Offline: ${sshSession.host}`
+                  : `SSH 未连接: ${sshSession.host}`
+                : `SSH: ${sshSession.host}`}
+            </strong>
             <code>{sshSession.remoteRoot}</code>
           </div>
         )}

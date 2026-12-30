@@ -14,6 +14,7 @@ import WorkspaceManagerModal from './WorkspaceManagerModal.jsx';
 import FileExplorer from './FileExplorer.jsx';
 import FilePreviewDrawer from './FilePreviewDrawer.jsx';
 import SshRemoteModal from './SshRemoteModal.jsx';
+import GuideModal from './GuideModal.jsx';
 import ConfirmDialog from './ConfirmDialog.jsx';
 import { confirmDialog } from './confirm.js';
 import { api, cliMeta, isValidCliType } from './api.js';
@@ -40,8 +41,9 @@ const desktopClasses = [
   .join(' ');
 
 const CLI_STORAGE_KEY = 'devatlas.cliType';
-const ROADMAP_OPEN_KEY = 'devatlas.roadmap.open';
+const ROADMAP_OPEN_KEY = 'devatlas.roadmap.open.v2';
 const ROADMAP_HEIGHT_KEY = 'devatlas.roadmap.height';
+const GUIDE_DISMISSED_KEY = 'devatlas.guide.dismissed.v1';
 const INSPECTOR_TAB_KEY = 'devatlas.inspector.tab';
 const INSPECTOR_WIDTH_KEY = 'devatlas.inspector.width';
 const INSPECTOR_MIN_WIDTH = 380;
@@ -85,13 +87,23 @@ function readStoredCli() {
   }
 }
 
-// 进入工作区默认展开 Roadmap；只有用户显式隐藏过才记忆为关闭。
+// 底部「执行历史时间轴 / Roadmap」默认隐藏，减少视觉干扰；用户可随时点击左下角按钮展开。
 function readRoadmapOpen() {
   try {
-    const value = localStorage.getItem(ROADMAP_OPEN_KEY);
-    return value === null ? true : value !== '0';
+    return localStorage.getItem(ROADMAP_OPEN_KEY) === '1';
   } catch {
-    return true;
+    return false;
+  }
+}
+
+function readGuideInitialOpen() {
+  try {
+    if (typeof window !== 'undefined' && new URLSearchParams(window.location.search || '').has('autoSsh')) {
+      return false;
+    }
+    return localStorage.getItem(GUIDE_DISMISSED_KEY) !== '1';
+  } catch {
+    return false;
   }
 }
 
@@ -335,6 +347,17 @@ export default function App() {
     forwards: [],
   });
   const [sshModal, setSshModal] = useState({ open: false, tab: 'hosts' });
+  const [guideOpen, setGuideOpen] = useState(readGuideInitialOpen);
+  const [sshReconnecting, setSshReconnecting] = useState(false);
+
+  const closeGuide = useCallback(({ dontShowAgain = true } = {}) => {
+    setGuideOpen(false);
+    if (dontShowAgain) {
+      try {
+        localStorage.setItem(GUIDE_DISMISSED_KEY, '1');
+      } catch {}
+    }
+  }, []);
 
   useEffect(() => {
     try {
@@ -725,6 +748,9 @@ export default function App() {
           });
         } else {
           notify(err?.message || tGlobal('common.operationFailed'), 'error');
+          if (ws.kind === 'ssh') {
+            setSshModal({ open: true, tab: 'hosts' });
+          }
         }
       }
     },
@@ -761,6 +787,9 @@ export default function App() {
           });
         } else {
           notify(err?.message || tGlobal('common.operationFailed'), 'error');
+          if (ws.kind === 'ssh') {
+            setSshModal({ open: true, tab: 'hosts' });
+          }
         }
       }
       return;
@@ -1112,6 +1141,7 @@ export default function App() {
       if (event.key === 'Escape') {
         // 安装引导层级最高（z-index 390），先关它，再处理工作区 / Skill / 通知 / 设置 / 终端。
         if (cliSetupOpen) closeCliSetup();
+        else if (guideOpen) closeGuide({ dontShowAgain: true });
         else if (sshModal.open) setSshModal((prev) => ({ ...prev, open: false }));
         else if (wsConfirmStop) setWsConfirmStop(null);
         else if (wsModal.open) setWsModal((prev) => ({ ...prev, open: false }));
@@ -1166,7 +1196,9 @@ export default function App() {
   }, [
     cliSetupOpen,
     closeCliSetup,
+    closeGuide,
     dockOpen,
+    guideOpen,
     openInNewWindow,
     previewNotif,
     roadmapFullscreen,
@@ -3293,6 +3325,15 @@ export default function App() {
           </button>
           <button
             type="button"
+            className={`btn tiny guide-top-btn ${guideOpen ? 'active' : ''}`}
+            data-testid="topbar-guide-btn"
+            onClick={() => setGuideOpen(true)}
+            title={isEn ? 'Open Quick-Start Guide Cards' : '打开功能教学卡片（快速上手指南）'}
+          >
+            ? {isEn ? 'Guide' : '教程'}
+          </button>
+          <button
+            type="button"
             className={`lang-toggle ${isEn ? 'is-en' : 'is-zh'}`}
             data-testid="lang-toggle"
             aria-label={t('topbar.languageToggle')}
@@ -3308,6 +3349,80 @@ export default function App() {
           </button>
         </div>
       </header>
+
+      {sshStatus?.session && sshStatus.session.status !== 'connected' && (
+        <div
+          className={`ssh-status-banner is-${sshStatus.session.status}`}
+          data-testid="ssh-status-banner"
+        >
+          <div className="ssh-status-banner-msg">
+            <span className={`fe-ssh-dot is-${sshStatus.session.status}`} />
+            <strong>
+              {sshStatus.session.status === 'connecting' || sshStatus.session.status === 'reconnecting'
+                ? isEn
+                  ? `Connecting to SSH ${sshStatus.session.host}:${sshStatus.session.remoteRoot}…`
+                  : `正在连接 SSH 远端 ${sshStatus.session.host}:${sshStatus.session.remoteRoot}…`
+                : isEn
+                  ? `SSH Disconnected (${sshStatus.session.host}:${sshStatus.session.remoteRoot}) — Currently showing local fallback workspace`
+                  : `SSH 远端未连接 (${sshStatus.session.host}:${sshStatus.session.remoteRoot}) — 当前画面为本地兜底工作区`}
+            </strong>
+            {sshStatus.session.error && (
+              <span className="ssh-status-banner-err" title={sshStatus.session.error}>
+                {sshStatus.session.error}
+              </span>
+            )}
+          </div>
+          <div className="ssh-status-banner-actions">
+            {sshStatus.session.status !== 'connecting' && (
+              <button
+                type="button"
+                className="btn tiny primary"
+                disabled={sshReconnecting}
+                onClick={async () => {
+                  setSshReconnecting(true);
+                  try {
+                    const res = await api.reconnectSsh();
+                    if (res?.session) {
+                      setSshStatus((prev) => ({ ...prev, connected: true, session: res.session }));
+                    }
+                    applyWorkspaceSwitch({});
+                    notify(isEn ? 'Reconnected to SSH remote' : 'SSH 远端已重连', 'ok');
+                  } catch (err) {
+                    notify(err?.message || '重连失败，请检查 SSH 配置或密码', 'error');
+                    setSshModal({ open: true, tab: 'hosts' });
+                  } finally {
+                    setSshReconnecting(false);
+                  }
+                }}
+              >
+                {sshReconnecting ? '…' : isEn ? '↻ Reconnect' : '↻ 立即重连'}
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn tiny"
+              onClick={() => setSshModal({ open: true, tab: 'hosts' })}
+            >
+              🔑 {isEn ? 'SSH Config' : 'SSH 配置 / 输密码'}
+            </button>
+            <button
+              type="button"
+              className="btn tiny danger"
+              onClick={async () => {
+                try {
+                  const res = await api.disconnectSsh();
+                  setSshStatus((prev) => ({ ...prev, connected: false, session: null }));
+                  applyWorkspaceSwitch(res || {});
+                } catch (err) {
+                  notify(err?.message || '切换失败', 'error');
+                }
+              }}
+            >
+              ✕ {isEn ? 'Use Local' : '退出 SSH 切回本地'}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div
         className={`app-body ${roadmapOpen ? '' : 'roadmap-hidden'}`}
@@ -3569,6 +3684,7 @@ export default function App() {
           if (next) {
             setSshStatus({
               connected: Boolean(next.connected),
+              autoForwardEnabled: next.autoForwardEnabled !== false,
               session: next.session || null,
               forwards: Array.isArray(next.forwards) ? next.forwards : [],
             });
@@ -3748,6 +3864,8 @@ export default function App() {
         onClose={() => setPreviewNotif(null)}
         onOpen={openConvFromNotification}
       />
+
+      <GuideModal open={guideOpen} onClose={closeGuide} />
 
       <ConfirmDialog />
 

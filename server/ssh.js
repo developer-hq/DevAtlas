@@ -528,10 +528,13 @@ function pingTunnelHealth(localPort, token) {
 
 // ---------------- Main SSH Manager Factory ----------------
 
-function createSshManager({ broadcast } = {}) {
+function createSshManager({ broadcast, onReconnected } = {}) {
   let active = null; // { id, host, hostName, user, port, identityFile, proxyJump, remoteRoot, localPort, remotePort, token, status, error, tunnelProc, connectedAt, remoteInfo }
   let savedPasswordByHost = new Map(); // RAM-only session password cache
   let autoForwardEnabled = true;
+  let reconnectTimer = null;
+  let reconnectAttempts = 0;
+  let manualDisconnect = false;
   const forwards = new Map(); // id -> { id, host, localPort, remoteHost, remotePort, label, auto, status, error, proc, createdAt }
   const pendingForwardsByPort = new Map(); // `${host}:${remotePort}` -> Promise
 
@@ -727,6 +730,12 @@ print(json.dumps({"current": cur, "parent": parent, "roots": roots, "entries": e
   }
 
   function disconnect() {
+    manualDisconnect = true;
+    reconnectAttempts = 0;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     if (active) {
       if (active.tunnelProc) {
         try {
@@ -739,7 +748,49 @@ print(json.dumps({"current": cur, "parent": parent, "roots": roots, "entries": e
     return { ok: true };
   }
 
+  function scheduleAutoReconnect(droppedSession) {
+    if (manualDisconnect || !droppedSession || reconnectTimer) return;
+    if (reconnectAttempts >= 3) return;
+    reconnectAttempts += 1;
+    const delayMs = reconnectAttempts === 1 ? 1500 : reconnectAttempts === 2 ? 3500 : 7000;
+    if (active && active.id === droppedSession.id) {
+      active.status = 'reconnecting';
+      active.error = `SSH 隧道波动，正在第 ${reconnectAttempts}/3 次自动重连…`;
+      emitStatus();
+    }
+    reconnectTimer = setTimeout(async () => {
+      reconnectTimer = null;
+      if (manualDisconnect || !active || active.id !== droppedSession.id) return;
+      try {
+        await connectHost({
+          alias: droppedSession.host,
+          host: droppedSession.host,
+          hostName: droppedSession.hostName,
+          user: droppedSession.user,
+          port: droppedSession.port,
+          identityFile: droppedSession.identityFile,
+          proxyJump: droppedSession.proxyJump,
+          remoteRoot: droppedSession.remoteRoot,
+        });
+        reconnectAttempts = 0;
+        try {
+          onReconnected?.();
+        } catch {}
+      } catch {
+        if (!manualDisconnect && active && active.host === droppedSession.host && reconnectAttempts < 3) {
+          scheduleAutoReconnect(active);
+        }
+      }
+    }, delayMs);
+    if (typeof reconnectTimer.unref === 'function') reconnectTimer.unref();
+  }
+
   async function connectHost(input = {}) {
+    manualDisconnect = false;
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
     const target = resolveTargetWithConfig(input);
     const remoteRoot = String(input.remoteRoot || '~').trim() || '~';
 
@@ -887,7 +938,6 @@ print(json.dumps({'reused': True, 'port': port, 'pid': pid, 'token': token}))
       if (!remoteMeta) {
         const launchCmd = [
           REMOTE_PATH_PREAMBLE,
-          `[ -r /etc/environment ] && set -a && . /etc/environment 2>/dev/null && set +a || true`,
           `mkdir -p ${shellQuote(resolvedRoot)} ${shellQuote(daemonDir)}`,
           `rm -f ${shellQuote(readyFile)}`,
           `nohup env DEVATLAS_REMOTE_MODE=1 DEVATLAS_REMOTE_TOKEN=${shellQuote(token)} DEVATLAS_READY_FILE=${shellQuote(readyFile)} PORT=0 HOST=127.0.0.1 ${shellQuote(nodeBin)} ${shellQuote(`${remoteDir}/server/index.js`)} --prod --remote-root ${shellQuote(resolvedRoot)} > ${shellQuote(logFile)} 2>&1 < /dev/null &`,
@@ -952,10 +1002,14 @@ print(json.dumps({'reused': True, 'port': port, 'pid': pid, 'token': token}))
       tunnelProc.on('close', (code) => {
         askpass.cleanup();
         if (active && active.id === sessionId) {
+          const wasConnected = active.status === 'connected';
           active.status = 'disconnected';
           active.error = tunnelErr.trim() || `SSH 隧道已断开（code ${code ?? 0}）`;
           active.tunnelProc = null;
           emitStatus();
+          if (wasConnected && !manualDisconnect) {
+            scheduleAutoReconnect(active);
+          }
         }
       });
 
@@ -999,6 +1053,7 @@ print(json.dumps({'reused': True, 'port': port, 'pid': pid, 'token': token}))
           root: healthy.root || resolvedRoot,
         },
       };
+      reconnectAttempts = 0;
       emitStatus();
       return { ok: true, session: getStatus().session };
     } catch (error) {

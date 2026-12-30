@@ -515,7 +515,10 @@ async function startServer(options = {}) {
   }
 
   if (!remoteMode) {
-    ssh = createSshManager({ broadcast });
+    ssh = createSshManager({
+      broadcast,
+      onReconnected: () => bounceClientsForModeSwitch(),
+    });
   }
 
   function broadcastTerminal(convId, message) {
