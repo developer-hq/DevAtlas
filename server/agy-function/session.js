@@ -114,15 +114,42 @@ class AgySessionStrategy {
     if (settings.autoTrust !== false) {
       sessionSettings.trustedWorkspaces = [path.resolve(cwd || '.'), ctxDir];
     }
-    if (settings.skipPermissions || settings.permissionMode === 'bypassPermissions') {
+    const permMode = settings.permissionMode || 'auto';
+    if (settings.skipPermissions || permMode === 'bypassPermissions') {
       sessionSettings.artifactReviewPolicy = 'always-proceed';
-    } else if (settings.permissionMode === 'default') {
+    } else if (permMode === 'default') {
       sessionSettings.agentMode = '';
       sessionSettings.toolPermission = 'request-review';
-    } else if (settings.permissionMode === 'dontAsk') {
+    } else if (permMode === 'auto' || permMode === 'dontAsk') {
       sessionSettings.artifactReviewPolicy = 'always-proceed';
     }
     return sessionSettings;
+  }
+
+  resolveRoleProfile(settings = {}, agentRole = 'worker') {
+    const role = agentRole === 'intake' || agentRole === 'master' ? agentRole : 'worker';
+    const validEfforts = new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']);
+    const pickEffort = (val, fallback) => {
+      const s = String(val || '').trim().toLowerCase();
+      return validEfforts.has(s) ? s : fallback;
+    };
+    const sharedModel = String(settings.agyModel || '').trim();
+    if (role === 'intake') {
+      return {
+        model: String(settings.agyIntakeModel || '').trim() || 'gemini-helium-low',
+        effort: pickEffort(settings.intakeEffort, 'low'),
+      };
+    }
+    if (role === 'master') {
+      return {
+        model: String(settings.agyMasterModel || '').trim() || sharedModel || 'gemini-4-neon-high',
+        effort: pickEffort(settings.masterEffort, 'high'),
+      };
+    }
+    return {
+      model: String(settings.agyWorkerModel || '').trim() || sharedModel || 'gemini-4-neon-medium',
+      effort: pickEffort(settings.workerEffort, 'medium'),
+    };
   }
 
   buildStartSpec({
@@ -134,6 +161,7 @@ class AgySessionStrategy {
     snapshotFile = '',
     resume = false,
     info = {},
+    agentRole = 'worker',
   }) {
     // 注册全局 Stop hook（非致命）。
     try {
@@ -154,18 +182,17 @@ class AgySessionStrategy {
       args.push('--conversation', conv.sessionId);
     }
     args.push('--add-dir', ctxDir, '--settings', settingsFile);
-    const model = String(settings.agyModel || '').trim();
-    if (model) args.push('--model', model);
-    if (settings.skipPermissions || settings.permissionMode === 'bypassPermissions') {
+    const profile = this.resolveRoleProfile(settings, agentRole);
+    if (profile.model) args.push('--model', profile.model);
+    if (profile.effort) args.push('--effort', profile.effort);
+    const permMode = settings.permissionMode || 'auto';
+    if (settings.skipPermissions || permMode === 'bypassPermissions') {
       args.push('--dangerously-skip-permissions');
-    } else if (settings.permissionMode === 'acceptEdits') {
+    } else if (permMode === 'acceptEdits') {
       args.push('--mode', 'accept-edits');
-    } else if (
-      settings.permissionMode === 'auto' ||
-      settings.permissionMode === 'dontAsk'
-    ) {
+    } else if (permMode === 'auto' || permMode === 'dontAsk') {
       args.push('--mode', 'auto');
-    } else if (settings.permissionMode === 'plan') {
+    } else if (permMode === 'plan') {
       args.push('--mode', 'plan');
     }
 

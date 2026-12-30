@@ -9971,3 +9971,14 @@ body.is-resizing-inspector {
   color: var(--dim);
   margin-right: 4px;
 }
+
+/* 3-Tier Agent Model & Thinking Effort Settings Grid */
+.role-profile-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 0.75fr;
+  gap: 8px 10px;
+}
+
+.role-profile-grid .field {
+  margin: 0;
+}

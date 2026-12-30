@@ -17,6 +17,7 @@ const MIN_TIMEOUT_MS = 5000;
 const MAX_TIMEOUT_MS = 300000;
 
 const SUPPORTED_ACTIONS = new Set([
+  'sync-pipeline',
   'create-node',
   'update-node',
   'delete-node',
@@ -42,6 +43,7 @@ const SUPPORTED_ACTIONS = new Set([
 ]);
 
 const DISPATCH_ACTIONS = new Set([
+  'sync-pipeline',
   'dispatch-task',
   'dispatch-batch',
   'steer-worker',
@@ -50,6 +52,7 @@ const DISPATCH_ACTIONS = new Set([
 ]);
 
 const LIST_ACTIONS = [
+  'sync-pipeline',
   'create-node',
   'update-node',
   'delete-node',
@@ -231,6 +234,142 @@ function createMasterController({ store, workdoc, flow, dispatcher, broadcast, o
     let result;
 
     switch (name) {
+      case 'sync-pipeline': {
+        // 一步原子更新画布任务组卡片 + 重连整体 Pipeline 依赖边 +（可选）立即批量派发分控执行。
+        const nodeSpecs = Array.isArray(p.nodes) ? p.nodes : [];
+        const edgeSpecs = Array.isArray(p.edges) ? p.edges : [];
+        const removeNodeIds = Array.isArray(p.removeNodeIds) ? p.removeNodeIds : [];
+        const removeEdgeIds = Array.isArray(p.removeEdgeIds) ? p.removeEdgeIds : [];
+        const dispatchSpecs = Array.isArray(p.dispatches) ? p.dispatches : [];
+
+        const nodeIdByKey = {};
+        const createdNodes = [];
+        const updatedNodes = [];
+        const removedNodes = [];
+
+        for (const rawId of removeNodeIds) {
+          const nid = String(rawId || '').trim();
+          if (!nid) continue;
+          if (store.deleteNode(nid)) removedNodes.push(nid);
+        }
+
+        const existingNodes = () => store.get().nodes || [];
+        let maxX = existingNodes().reduce((m, n) => Math.max(m, Number(n.x) || 0), -340);
+
+        for (let i = 0; i < nodeSpecs.length; i += 1) {
+          const spec = nodeSpecs[i];
+          if (!spec || typeof spec !== 'object') continue;
+          const byId = spec.nodeId
+            ? existingNodes().find((n) => n.id === String(spec.nodeId).trim())
+            : null;
+          const byTitle =
+            !byId && spec.title
+              ? existingNodes().find(
+                  (n) => String(n.title || '').trim().toLowerCase() === String(spec.title).trim().toLowerCase()
+                )
+              : null;
+          const target = byId || byTitle;
+          let saved = null;
+          if (target) {
+            const patch = {};
+            if (typeof spec.title === 'string' && spec.title.trim()) patch.title = spec.title.trim();
+            if (typeof spec.subtitle === 'string') patch.subtitle = spec.subtitle;
+            if (typeof spec.color === 'string' && spec.color.trim()) patch.color = spec.color.trim();
+            if (typeof spec.cwd === 'string') patch.cwd = spec.cwd;
+            if (Number.isFinite(Number(spec.x))) patch.x = Number(spec.x);
+            if (Number.isFinite(Number(spec.y))) patch.y = Number(spec.y);
+            if (Array.isArray(spec.skills)) patch.skills = spec.skills;
+            if (spec.taskCard && typeof spec.taskCard === 'object') {
+              patch.taskCard = { ...(target.taskCard || {}), ...spec.taskCard };
+            }
+            saved = store.updateNode(target.id, patch) || target;
+            updatedNodes.push({ id: saved.id, title: saved.title });
+          } else {
+            maxX += 340;
+            const node = store.addNode({
+              title: String(spec.title || spec.key || `Stage ${i + 1}`).trim(),
+              subtitle: typeof spec.subtitle === 'string' ? spec.subtitle : '',
+              color: typeof spec.color === 'string' ? spec.color : undefined,
+              cwd: typeof spec.cwd === 'string' ? spec.cwd : '',
+              x: Number.isFinite(Number(spec.x)) ? Number(spec.x) : maxX,
+              y: Number.isFinite(Number(spec.y)) ? Number(spec.y) : (i % 2) * 30,
+              taskCard: spec.taskCard && typeof spec.taskCard === 'object' ? spec.taskCard : null,
+              skills: Array.isArray(spec.skills) ? spec.skills : [],
+            });
+            if (!node) continue;
+            saved = node;
+            if (spec.taskCard && typeof spec.taskCard === 'object') {
+              saved = store.updateNode(node.id, { taskCard: spec.taskCard }) || saved;
+            }
+            if (Array.isArray(spec.skills) && spec.skills.length) {
+              saved = store.updateNode(node.id, { skills: spec.skills }) || saved;
+            }
+            createdNodes.push({ id: saved.id, title: saved.title });
+          }
+          if (saved) {
+            if (spec.key) nodeIdByKey[String(spec.key).trim()] = saved.id;
+            if (spec.title) nodeIdByKey[String(spec.title).trim().toLowerCase()] = saved.id;
+            nodeIdByKey[saved.id] = saved.id;
+          }
+        }
+
+        const resolveNodeRef = (ref) => {
+          const s = String(ref || '').trim();
+          if (!s) return '';
+          if (nodeIdByKey[s]) return nodeIdByKey[s];
+          if (nodeIdByKey[s.toLowerCase()]) return nodeIdByKey[s.toLowerCase()];
+          const hit = existingNodes().find(
+            (n) => n.id === s || String(n.title || '').trim().toLowerCase() === s.toLowerCase()
+          );
+          return hit ? hit.id : '';
+        };
+
+        let nextEdges = (store.get().edges || []).filter(
+          (e) => !removeEdgeIds.includes(e.id)
+        );
+        const createdEdges = [];
+        for (const edge of edgeSpecs) {
+          if (!edge || typeof edge !== 'object') continue;
+          const src = resolveNodeRef(edge.source);
+          const dst = resolveNodeRef(edge.target);
+          if (!src || !dst || src === dst) continue;
+          if (!nextEdges.some((e) => e.source === src && e.target === dst)) {
+            nextEdges.push({ source: src, target: dst });
+            createdEdges.push({ source: src, target: dst });
+          }
+        }
+        if (edgeSpecs.length || removeEdgeIds.length) {
+          store.setEdges(nextEdges);
+        }
+
+        store.saveNow();
+        safeBroadcast({ type: 'state', state: store.get() });
+
+        let batchResult = null;
+        if (dispatchSpecs.length && dispatcher && typeof dispatcher.dispatchBatch === 'function') {
+          const normalizedTasks = dispatchSpecs.map((t) => {
+            const resolvedNodeId = resolveNodeRef(t.nodeId || t.nodeKey || t.nodeTitle || '');
+            return {
+              ...t,
+              ...(resolvedNodeId ? { nodeId: resolvedNodeId } : {}),
+            };
+          });
+          batchResult = await dispatcher.dispatchBatch({
+            autoReport: p.autoReport !== false,
+            tasks: normalizedTasks,
+          });
+        }
+
+        result = {
+          createdNodes,
+          updatedNodes,
+          removedNodes,
+          createdEdges,
+          nodeIdByKey,
+          dispatches: batchResult,
+        };
+        break;
+      }
       case 'create-node': {
         const node = store.addNode({
           title: p.title,

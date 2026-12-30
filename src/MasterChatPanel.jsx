@@ -6,6 +6,7 @@ import { confirmDialog } from './confirm.js';
 import TerminalView from './TerminalView.jsx';
 
 const ACTION_KEYS = {
+  'sync-pipeline': 'master.action.syncPipeline',
   'create-node': 'master.action.createNode',
   'update-node': 'master.action.updateNode',
   'delete-node': 'master.action.deleteNode',
@@ -53,7 +54,7 @@ const RETRYABLE_DISPATCH_SET = new Set([
   'interrupted',
 ]);
 
-const DELIVERY_MODES = ['wait_master', 'immediate', 'interrupt'];
+const DELIVERY_MODES = ['immediate', 'wait_master', 'interrupt'];
 const AI_CLI_OPTIONS = CLI_OPTIONS.filter((opt) => opt.isAiCli);
 
 function actionLabel(action, t) {

@@ -24,6 +24,32 @@ class ClaudeSessionStrategy {
       .slice(0, 60);
   }
 
+  resolveRoleProfile(settings = {}, agentRole = 'worker') {
+    const role = agentRole === 'intake' || agentRole === 'master' ? agentRole : 'worker';
+    const validEfforts = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+    const pickEffort = (val, fallback) => {
+      const s = String(val || '').trim().toLowerCase();
+      return validEfforts.has(s) ? s : fallback;
+    };
+    const sharedModel = String(settings.model || '').trim();
+    if (role === 'intake') {
+      return {
+        model: String(settings.claudeIntakeModel || '').trim() || 'sonnet',
+        effort: pickEffort(settings.intakeEffort, 'low'),
+      };
+    }
+    if (role === 'master') {
+      return {
+        model: String(settings.claudeMasterModel || '').trim() || sharedModel,
+        effort: pickEffort(settings.masterEffort, 'high'),
+      };
+    }
+    return {
+      model: String(settings.claudeWorkerModel || '').trim() || sharedModel,
+      effort: pickEffort(settings.workerEffort, 'medium'),
+    };
+  }
+
   buildStartSpec({
     conv = {},
     node = {},
@@ -33,6 +59,7 @@ class ClaudeSessionStrategy {
     snapshotFile = null,
     resume = false,
     info,
+    agentRole = 'worker',
   } = {}) {
     if (!info || !info.found || !info.cli) {
       throw new Error((info && info.hint) || '未找到 Claude Code CLI');
@@ -45,12 +72,15 @@ class ClaudeSessionStrategy {
     }
     const name = this.sanitizeName(conv.title);
     if (name) rest.push('--name', name);
-    if (settings.model) rest.push('--model', settings.model);
+    const profile = this.resolveRoleProfile(settings, agentRole);
+    if (profile.model) rest.push('--model', profile.model);
+    if (profile.effort) rest.push('--effort', profile.effort);
     if (contextText) rest.push('--append-system-prompt', contextText);
+    const permMode = settings.permissionMode || 'auto';
     if (settings.skipPermissions) {
       rest.push('--dangerously-skip-permissions');
-    } else if (settings.permissionMode) {
-      rest.push('--permission-mode', settings.permissionMode);
+    } else if (permMode && permMode !== 'default') {
+      rest.push('--permission-mode', permMode);
     }
 
     // 会话级 settings：通过 Stop hook 上报通知。绝不改写 ~/.claude/settings.json。

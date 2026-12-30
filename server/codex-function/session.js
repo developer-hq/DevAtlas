@@ -21,22 +21,49 @@ const AUTH_RE =
  */
 class CodexSessionStrategy {
   mapPermissions(settings = {}) {
-    if (settings.skipPermissions || settings.permissionMode === 'bypassPermissions') {
+    const mode = settings.permissionMode || 'auto';
+    if (settings.skipPermissions || mode === 'bypassPermissions') {
       return ['--dangerously-bypass-approvals-and-sandbox'];
     }
-    if (settings.permissionMode === 'acceptEdits') {
+    if (mode === 'acceptEdits') {
       return ['-a', 'never', '-s', 'workspace-write'];
     }
-    if (settings.permissionMode === 'auto') {
+    if (mode === 'auto') {
       return ['--approve-for-me'];
     }
-    if (settings.permissionMode === 'plan') {
+    if (mode === 'plan') {
       return ['-a', 'on-request', '-s', 'read-only'];
     }
-    if (settings.permissionMode === 'dontAsk') {
+    if (mode === 'dontAsk') {
       return ['-a', 'never', '-s', 'read-only'];
     }
     return ['-a', 'on-request', '-s', 'workspace-write'];
+  }
+
+  resolveRoleProfile(settings = {}, agentRole = 'worker') {
+    const role = agentRole === 'intake' || agentRole === 'master' ? agentRole : 'worker';
+    const validEfforts = new Set(['low', 'medium', 'high']);
+    const pickEffort = (val, fallback) => {
+      const s = String(val || '').trim().toLowerCase();
+      return validEfforts.has(s) ? s : fallback;
+    };
+    const sharedModel = String(settings.codexModel || '').trim();
+    if (role === 'intake') {
+      return {
+        model: String(settings.codexIntakeModel || '').trim() || sharedModel,
+        effort: pickEffort(settings.intakeEffort, 'low'),
+      };
+    }
+    if (role === 'master') {
+      return {
+        model: String(settings.codexMasterModel || '').trim() || sharedModel,
+        effort: pickEffort(settings.masterEffort, 'high'),
+      };
+    }
+    return {
+      model: String(settings.codexWorkerModel || '').trim() || sharedModel,
+      effort: pickEffort(settings.workerEffort, 'medium'),
+    };
   }
 
   buildDeveloperInstructions(conv = {}, contextText = '', snapshotFile = null) {
@@ -59,6 +86,7 @@ class CodexSessionStrategy {
     snapshotFile = null,
     resume = false,
     info,
+    agentRole = 'worker',
   } = {}) {
     if (!info || !info.found || !info.cli) {
       throw new Error((info && info.hint) || '未找到 Codex CLI');
@@ -87,7 +115,9 @@ class CodexSessionStrategy {
     ];
     rest.push('-c', `notify=${JSON.stringify(notifyList)}`);
 
-    if (settings.codexModel) rest.push('-m', settings.codexModel);
+    const profile = this.resolveRoleProfile(settings, agentRole);
+    if (profile.model) rest.push('-m', profile.model);
+    if (profile.effort) rest.push('-c', `model_reasoning_effort=${JSON.stringify(profile.effort)}`);
     rest.push(...this.mapPermissions(settings));
 
     const useNode = /\.js$/i.test(info.cli);

@@ -12,7 +12,8 @@ const CLI_PLACEHOLDER = IS_MAC
   : '%APPDATA%\\npm\\node_modules\\@anthropic-ai\\claude-code\\cli.js';
 const PROJECT_PLACEHOLDER = IS_MAC ? '/Users/you/Projects/my-app' : 'C:\\path\\to\\project';
 
-const MODE_KEYS = ['default', 'acceptEdits', 'plan', 'dontAsk', 'bypassPermissions'];
+const MODE_KEYS = ['auto', 'acceptEdits', 'default', 'plan', 'dontAsk', 'bypassPermissions'];
+const EFFORT_KEYS = ['low', 'medium', 'high', 'xhigh'];
 
 export default function SettingsDialog({
   open,
@@ -34,10 +35,16 @@ export default function SettingsDialog({
     const settings = state.settings || {};
     setForm({
       model: settings.model || '',
-      permissionMode: settings.permissionMode || 'default',
+      permissionMode: settings.permissionMode || 'auto',
       skipPermissions: Boolean(settings.skipPermissions),
       autoTrust: settings.autoTrust !== false,
       claudeCli: settings.claudeCli || '',
+      agyIntakeModel: settings.agyIntakeModel || '',
+      agyMasterModel: settings.agyMasterModel || '',
+      agyWorkerModel: settings.agyWorkerModel || '',
+      intakeEffort: settings.intakeEffort || 'low',
+      masterEffort: settings.masterEffort || 'high',
+      workerEffort: settings.workerEffort || 'medium',
       projectRoot: state.project?.root || '',
       language: settings.language === 'en' || settings.language === 'zh' ? settings.language : lang,
     });
@@ -80,6 +87,12 @@ export default function SettingsDialog({
         skipPermissions: form.skipPermissions,
         autoTrust: form.autoTrust,
         claudeCli: form.claudeCli.trim(),
+        agyIntakeModel: form.agyIntakeModel.trim(),
+        agyMasterModel: form.agyMasterModel.trim(),
+        agyWorkerModel: form.agyWorkerModel.trim(),
+        intakeEffort: form.intakeEffort,
+        masterEffort: form.masterEffort,
+        workerEffort: form.workerEffort,
         projectRoot: form.projectRoot.trim(),
         language: form.language,
       });
@@ -217,6 +230,84 @@ export default function SettingsDialog({
                 </small>
               </span>
             </label>
+          </section>
+
+          <section className="form-section">
+            <h3>
+              {lang === 'en'
+                ? '3-Tier Agent Models & Thinking Effort'
+                : '三级 Agent 模型与思考强度（默认极速分层）'}
+            </h3>
+            <div className="role-profile-grid">
+              <label className="field">
+                <span>{lang === 'en' ? 'Intake (AGY Model)' : '交互入口 Agent（AGY 模型）'}</span>
+                <input
+                  value={form.agyIntakeModel}
+                  onChange={(e) => update({ agyIntakeModel: e.target.value })}
+                  placeholder="gemini-helium-low (默认)"
+                />
+              </label>
+              <label className="field">
+                <span>{lang === 'en' ? 'Intake Effort' : '入口思考强度'}</span>
+                <select
+                  value={form.intakeEffort}
+                  onChange={(e) => update({ intakeEffort: e.target.value })}
+                >
+                  {EFFORT_KEYS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>{lang === 'en' ? 'Master (AGY Model)' : '全局主控 Agent（AGY 模型）'}</span>
+                <input
+                  value={form.agyMasterModel}
+                  onChange={(e) => update({ agyMasterModel: e.target.value })}
+                  placeholder="gemini-4-neon-high (默认)"
+                />
+              </label>
+              <label className="field">
+                <span>{lang === 'en' ? 'Master Effort' : '主控思考强度'}</span>
+                <select
+                  value={form.masterEffort}
+                  onChange={(e) => update({ masterEffort: e.target.value })}
+                >
+                  {EFFORT_KEYS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="field">
+                <span>{lang === 'en' ? 'Worker (AGY Model)' : '画布执行 Agent（AGY 模型）'}</span>
+                <input
+                  value={form.agyWorkerModel}
+                  onChange={(e) => update({ agyWorkerModel: e.target.value })}
+                  placeholder="gemini-4-neon-medium (默认)"
+                />
+              </label>
+              <label className="field">
+                <span>{lang === 'en' ? 'Worker Effort' : '执行思考强度'}</span>
+                <select
+                  value={form.workerEffort}
+                  onChange={(e) => update({ workerEffort: e.target.value })}
+                >
+                  {EFFORT_KEYS.map((lvl) => (
+                    <option key={lvl} value={lvl}>
+                      {lvl}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+            <small className="muted" style={{ display: 'block', marginTop: 4 }}>
+              {lang === 'en'
+                ? 'Effort levels also apply to Claude Code (--effort) and Codex (-c model_reasoning_effort). Leave model blank to use the fast tier defaults.'
+                : '思考强度同时作用于 AGY、Claude Code（--effort）与 Codex（model_reasoning_effort）；模型留空即使用默认分层预设。'}
+            </small>
           </section>
 
           <section className="form-section">

@@ -22,9 +22,9 @@ const crypto = require('crypto');
 const LIVE_PTY = ['waiting', 'running', 'starting'];
 const TERMINAL_GONE = ['exited', 'stopped', 'stopping'];
 const READY_TIMEOUT_MS = 20000;
-const READY_POLL_MS = 150;
-const PUMP_INTERVAL_MS = 5000;
-const INTERRUPT_SETTLE_MS = 1100;
+const READY_POLL_MS = 120;
+const PUMP_INTERVAL_MS = 1500;
+const INTERRUPT_SETTLE_MS = 600;
 
 function asId(value) {
   return String(value == null ? '' : value).trim();
@@ -266,7 +266,7 @@ function createIntakeController(options = {}) {
       if (handoff.specFile) lines.push(`- Full Spec File: ${handoff.specFile}`);
       lines.push('');
       lines.push(
-        'Action: The requirement above has already been clarified with the user via Grill-Me interview. Decompose it into clear sub-tasks and dispatch them to the matching DevAtlas task group workers via `master-ctl.js action dispatch-task` or `dispatch-batch`.'
+        'Action (FAST): The requirement above is already clarified. In ONE step, call `master-ctl.js action sync-pipeline` to automatically update/create the matching task group cards + pipeline dependency edges AND launch `dispatches` in parallel/DAG — do not stall or re-interview.'
       );
       return lines.join('\n');
     }
@@ -294,7 +294,7 @@ function createIntakeController(options = {}) {
     if (handoff.specFile) lines.push(`- 完整需求规格文件：${handoff.specFile}`);
     lines.push('');
     lines.push(
-      '请按 SuperAgent 主控职责处理：该需求已由入口 Agent 与用户完成逐分支澄清，请直接拆解并通过 `master-ctl.js action dispatch-task` 或 `dispatch-batch` 自动派发给 DevAtlas 图谱上的对应分控 Agent 执行。'
+      '请立即高效执行：该需求已澄清完毕，不要拖延或重复追问。请优先使用一次 `master-ctl.js action sync-pipeline` 原子同步画布任务组卡片、调整整体 Pipeline 依赖连线，并在同一命令的 `dispatches` 中直接派发给对应分控 Agent 并行/按 DAG 立刻执行！'
     );
     return lines.join('\n');
   }
@@ -525,7 +525,7 @@ function createIntakeController(options = {}) {
 
     const mode = ['wait_master', 'immediate', 'interrupt'].includes(payload.mode)
       ? payload.mode
-      : intake?.deliveryMode || 'wait_master';
+      : intake?.deliveryMode || 'immediate';
     const priority =
       payload.priority === 'urgent' || mode === 'interrupt' ? 'urgent' : 'normal';
     const id = crypto.randomUUID();

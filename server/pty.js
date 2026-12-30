@@ -349,12 +349,14 @@ function createManager({
     if (sessions.has(convId)) return { status: sessions.get(convId).status, reused: true };
 
     const { node, conv, isMaster, isIntake } = found;
+    const agentRole = isIntake ? 'intake' : isMaster ? 'master' : 'worker';
     const settings = store.get().settings;
-    // 全局主 Chat 开启人类审批时，强制关闭跳过权限，让 CLI 本身也走人工确认。
-    const effectiveSettings =
-      isMaster && conv.requireApproval !== false
-        ? { ...settings, skipPermissions: false, permissionMode: 'default' }
-        : settings;
+    // 默认所有 CLI 进入 auto 模式（除非用户在设置里显式改为其他权限模式）；
+    // 主控的「需人类批准」由 master.js 的结构变更审批卡精准控制，不强行降级 CLI 自身的 auto 模式。
+    const effectiveSettings = {
+      ...settings,
+      permissionMode: settings.permissionMode || 'auto',
+    };
     const provider = providerFor(conv);
     const info = provider.detect(provider.getCliOverride(settings));
     if (!info.found) throw new Error(info.hint || `未找到 ${provider.label}`);
@@ -415,6 +417,7 @@ function createManager({
       snapshotFile,
       resume,
       info,
+      agentRole,
     });
 
     if (isMaster) {

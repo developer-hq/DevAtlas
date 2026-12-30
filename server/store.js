@@ -154,8 +154,9 @@ function defaultMasterChat(existing = null, settingsOverride = null) {
     status,
     startedBefore: Boolean(source?.startedBefore),
     lastExitCode: source?.lastExitCode ?? null,
-    // 默认开启人类审批门禁：所有全局结构变更必须由人类确认。
-    requireApproval: source?.requireApproval === false ? false : true,
+    // 默认关闭结构变更人工卡点（auto 自动放行）：主控可直接修改任务卡、调整整体 pipeline 并派发执行；
+    // 用户仍可随时在右侧栏一键开启「需人类批准」。
+    requireApproval: source?.requireApproval === true ? true : false,
     // SuperAgent 自动派发默认开启：主控可直接向分控 Worker 派发任务，无需每次手动点确认。
     autoDispatch: source?.autoDispatch === false ? false : true,
     // SuperAgent 事件驱动自动回传：分控 Worker 完成/异常/需确认时自动向主控汇报摘要。
@@ -243,7 +244,7 @@ function normalizeIntakeChat(raw, index = 1, settingsOverride = null) {
     stage: INTAKE_STAGES.includes(source.stage) ? source.stage : 'interviewing',
     deliveryMode: INTAKE_DELIVERY_MODES.includes(source.deliveryMode)
       ? source.deliveryMode
-      : 'wait_master',
+      : 'immediate',
     activeHandoffId:
       typeof source.activeHandoffId === 'string' && source.activeHandoffId.trim()
         ? source.activeHandoffId.trim()
@@ -287,7 +288,7 @@ function normalizeIntakeHandoff(raw) {
     suggestedNodes: Array.isArray(raw.suggestedNodes)
       ? raw.suggestedNodes.map((item) => clampText(item, 120)).filter(Boolean).slice(0, 12)
       : [],
-    mode: INTAKE_DELIVERY_MODES.includes(raw.mode) ? raw.mode : 'wait_master',
+    mode: INTAKE_DELIVERY_MODES.includes(raw.mode) ? raw.mode : 'immediate',
     priority: raw.priority === 'urgent' ? 'urgent' : 'normal',
     status,
     specFile: typeof raw.specFile === 'string' ? raw.specFile : '',
@@ -522,7 +523,35 @@ function normalize(raw) {
   next.settings = { ...base.settings, ...(next.settings || {}) };
   next.settings.language = normalizeLanguageSetting(next.settings.language);
   next.settings.defaultCli = normalizeCliType(next.settings.defaultCli);
-  for (const key of ['agyCli', 'agyModel', 'codexCli', 'codexModel', 'shellCli']) {
+  // 一次性默认迁移：确保既有工作区的所有 CLI 默认进入 auto 模式、主控默认自动改卡片与派发（之后若用户手动改回则永久尊重）。
+  if (!next.settings.autoModeDefaulted) {
+    if (!next.settings.permissionMode || next.settings.permissionMode === 'default') {
+      next.settings.permissionMode = 'auto';
+    }
+    if (next.masterChat && typeof next.masterChat === 'object') {
+      next.masterChat = { ...next.masterChat, requireApproval: false };
+    }
+    next.settings.autoModeDefaulted = true;
+  }
+  for (const key of [
+    'agyCli',
+    'agyModel',
+    'agyIntakeModel',
+    'agyMasterModel',
+    'agyWorkerModel',
+    'claudeIntakeModel',
+    'claudeMasterModel',
+    'claudeWorkerModel',
+    'codexCli',
+    'codexModel',
+    'codexIntakeModel',
+    'codexMasterModel',
+    'codexWorkerModel',
+    'intakeEffort',
+    'masterEffort',
+    'workerEffort',
+    'shellCli',
+  ]) {
     next.settings[key] = typeof next.settings[key] === 'string' ? next.settings[key] : '';
   }
   next.viewport = next.viewport && typeof next.viewport === 'object' ? next.viewport : null;
@@ -1307,7 +1336,25 @@ function setSettings(patch) {
   if (typeof patch.model === 'string') settings.model = patch.model.trim();
   if (typeof patch.claudeCli === 'string') settings.claudeCli = patch.claudeCli.trim();
   if (isValidCliType(patch.defaultCli)) settings.defaultCli = normalizeCliType(patch.defaultCli);
-  for (const key of ['agyCli', 'agyModel', 'codexCli', 'codexModel', 'shellCli']) {
+  for (const key of [
+    'agyCli',
+    'agyModel',
+    'agyIntakeModel',
+    'agyMasterModel',
+    'agyWorkerModel',
+    'claudeIntakeModel',
+    'claudeMasterModel',
+    'claudeWorkerModel',
+    'codexCli',
+    'codexModel',
+    'codexIntakeModel',
+    'codexMasterModel',
+    'codexWorkerModel',
+    'intakeEffort',
+    'masterEffort',
+    'workerEffort',
+    'shellCli',
+  ]) {
     if (typeof patch[key] === 'string') settings[key] = patch[key].trim();
   }
   if (typeof patch.autoTrust === 'boolean') settings.autoTrust = patch.autoTrust;
