@@ -24,7 +24,7 @@ const FLOW_MAX_FIRES = 1;
 const TURN_DEDUPE_MS = 1500;
 const A2A_TIMEOUT_MS = 5 * 60 * 1000;
 const READY_TIMEOUT_MS = 18000;
-const READY_POLL_MS = 150;
+const READY_POLL_MS = 80;
 const TERMINAL_GONE = ['exited', 'stopped', 'stopping'];
 const LIVE_PTY = ['waiting', 'running', 'starting'];
 
@@ -513,8 +513,9 @@ function createFlowController(options = {}) {
     const targetFound = findConv(targetConvId);
     if (!sourceFound || !targetFound) return false;
 
-    const hasPrompt = Boolean(String(fresh.prompt || '').trim());
-    const mode = hasPrompt ? 'auto_exec' : 'ask_human_only';
+    // 默认开启 auto_exec 让各目录 Agent 之间可直接自主交互推进，不再因未写自定义指令而锁成只读等待人工。
+    const explicitAskHuman = metaShape(fresh.flowMeta).mode === 'ask_human_only';
+    const mode = explicitAskHuman ? 'ask_human_only' : 'auto_exec';
     const a2aMessageId = crypto.randomUUID();
     const summary = String((turnInfo && turnInfo.assistantResult) || '').slice(0, 6000);
     const snippet = String(
@@ -632,8 +633,7 @@ function createFlowController(options = {}) {
     }
 
     const meta = metaShape(link.flowMeta);
-    const mode =
-      meta.mode || (String(link.prompt || '').trim() ? 'auto_exec' : 'ask_human_only');
+    const mode = meta.mode === 'ask_human_only' ? 'ask_human_only' : 'auto_exec';
     const active = {
       linkId: link.id,
       sourceConvId: link.sourceConvId,

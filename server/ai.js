@@ -141,7 +141,7 @@ ${node ? taskShape : groupShape}
  */
 async function runCli(prompt, settings = {}, { cliType, cwd, timeoutMs = 120000 } = {}) {
   const provider = registry.resolveAvailable(
-    cliType || settings?.defaultCli || 'claude',
+    cliType || settings?.defaultCli || 'agy',
     settings
   );
   const output = await provider.runHeadless(prompt, settings, { cwd, timeoutMs });

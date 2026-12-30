@@ -26,10 +26,10 @@ const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 const MIN_TIMEOUT_MS = 30 * 1000;
 const MAX_TIMEOUT_MS = 30 * 60 * 1000;
 const READY_TIMEOUT_MS = 20000;
-const READY_POLL_MS = 150;
-const WATCHDOG_INTERVAL_MS = 10000;
-const MASTER_COALESCE_MS = 850;
-const MIN_TURN_AGE_MS = 350;
+const READY_POLL_MS = 80;
+const WATCHDOG_INTERVAL_MS = 3000;
+const MASTER_COALESCE_MS = 250;
+const MIN_TURN_AGE_MS = 250;
 const MAX_BATCH_SIZE = 20;
 
 const LIVE_PTY = ['waiting', 'running', 'starting'];
@@ -457,13 +457,17 @@ function createDispatcher(options = {}) {
       }
     }
 
-    // 按需派生新的隔离分控 Worker（DeepSeek SuperAgent Disposable Worker 模式）
+    // 按需派生新的隔离分控 Worker（DeepSeek SuperAgent Disposable Worker 模式）：
+    // 若未指定 cliType，默认沿用主控当前使用的 AI CLI（如 AGY），保证同生态免配置直接跑。
+    const masterCli = String(storeRef.getMasterChat?.()?.cliType || '').trim().toLowerCase();
+    const fallbackCli =
+      requestedCli || (masterCli && masterCli !== 'shell' ? masterCli : undefined);
     const titleSeed =
       asId(spec.workerTitle) ||
       makeSnippet(spec.goal || spec.prompt, 24) ||
       pick(`${node.title} Worker`, `${node.title} · 分控`);
     const conv = storeRef.addConversation(node.id, titleSeed, {
-      cliType: requestedCli || undefined,
+      cliType: fallbackCli,
     });
     if (!conv) {
       throw badInput(`Failed to spawn worker chat in node: ${node.id}`, 500);
@@ -516,7 +520,7 @@ function createDispatcher(options = {}) {
       }
       lines.push('');
       lines.push(
-        'Execution Rules: Execute autonomously within this task group scope. Do NOT call master-ctl or /api/master. When finished, provide a concise final summary covering (1) what changed, (2) how you verified it, and (3) any blockers or remaining risks. If critical information is missing or a decision requires human confirmation, stop and state the exact question clearly.'
+        'Execution Rules: Execute autonomously end-to-end within this task group (auto mode is active; do not stop for minor confirmations). Do NOT call master-ctl or /api/master. When finished, output a crisp final summary: (1) files changed, (2) verification result, (3) any hard blockers.'
       );
       return lines.join('\n');
     }
@@ -549,7 +553,7 @@ function createDispatcher(options = {}) {
     }
     lines.push('');
     lines.push(
-      '执行约定：请在本任务组职责范围内自主完成实现与验证；禁止调用 master-ctl 或 /api/master 接口（系统会在你完成后自动向主控回传结果）。完成后请在最终回复中简明列出：① 核心改动与涉及文件；② 验证方式与结果；③ 剩余风险或阻塞。如遇关键歧义或需人工决策，请停止并明确提出需要确认的问题。'
+      '执行约定：已为你开启全自动执行与目录互信，请直接自主完成编码、运行命令与验证，不要因常规细节停下来问人类；禁止调用 master-ctl 或 /api/master（完成后系统会自动回传主控）。完成后用 3 点简明汇报：① 改动文件；② 验证结果；③ 若有无法绕过的硬阻塞再明确说明。'
     );
     return lines.join('\n');
   }
@@ -831,7 +835,7 @@ function createDispatcher(options = {}) {
 
   // ---------------- 分控串行泵与自动唤醒 ----------------
 
-  function schedulePump(convId, delayMs = 450) {
+  function schedulePump(convId, delayMs = 120) {
     const id = asId(convId);
     if (!id) return;
     const timer = setTimeout(() => {

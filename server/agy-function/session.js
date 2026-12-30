@@ -94,6 +94,8 @@ class AgySessionStrategy {
     const ctxDir = this.contextDir(conv);
     const bridgeFile = resolveUnpackedPath('server', 'agy-function', 'title-bridge.js');
     const nodeExec = resolveNodeExecutable();
+    const projectRoot = store.get()?.project?.root ? path.resolve(store.get().project.root) : '';
+    const resolvedCwd = path.resolve(cwd || '.');
     const sessionSettings = {
       altScreenMode: 'never',
       clearScrollbackOnResize: false,
@@ -112,16 +114,23 @@ class AgySessionStrategy {
       },
     };
     if (settings.autoTrust !== false) {
-      sessionSettings.trustedWorkspaces = [path.resolve(cwd || '.'), ctxDir];
+      sessionSettings.trustedWorkspaces = [
+        ...new Set([projectRoot, resolvedCwd, ctxDir].filter(Boolean)),
+      ];
     }
     const permMode = settings.permissionMode || 'auto';
     if (settings.skipPermissions || permMode === 'bypassPermissions') {
       sessionSettings.artifactReviewPolicy = 'always-proceed';
+      sessionSettings.toolPermission = 'always-proceed';
+      sessionSettings.allowNonWorkspaceAccess = true;
     } else if (permMode === 'default') {
       sessionSettings.agentMode = '';
       sessionSettings.toolPermission = 'request-review';
-    } else if (permMode === 'auto' || permMode === 'dontAsk') {
+    } else if (permMode === 'auto' || permMode === 'acceptEdits' || permMode === 'dontAsk') {
+      // 默认允许各子目录 Agent 自主执行命令与跨目录协作，不再每次手动点确认。
       sessionSettings.artifactReviewPolicy = 'always-proceed';
+      sessionSettings.toolPermission = 'always-proceed';
+      sessionSettings.allowNonWorkspaceAccess = true;
     }
     return sessionSettings;
   }
@@ -181,7 +190,12 @@ class AgySessionStrategy {
     if (resume && conv?.sessionId) {
       args.push('--conversation', conv.sessionId);
     }
-    args.push('--add-dir', ctxDir, '--settings', settingsFile);
+    args.push('--add-dir', ctxDir);
+    const projectRoot = store.get()?.project?.root ? path.resolve(store.get().project.root) : '';
+    if (projectRoot && normalizePathKey(projectRoot) !== normalizePathKey(cwd || '.')) {
+      args.push('--add-dir', projectRoot);
+    }
+    args.push('--settings', settingsFile);
     const profile = this.resolveRoleProfile(settings, agentRole);
     if (profile.model) args.push('--model', profile.model);
     if (profile.effort) args.push('--effort', profile.effort);
@@ -356,7 +370,7 @@ class AgySessionStrategy {
 
   getReadyConfig() {
     return {
-      minWarmupMs: 2800,
+      minWarmupMs: 900,
       isReady: (snapshot, session) => {
         if (session && session.agyAgentState === 'idle') return true;
         const tail = stripAnsi(snapshot || '').slice(-2000);
@@ -368,20 +382,18 @@ class AgySessionStrategy {
   }
 
   formatHandoffInput(payload) {
-    if (String(payload || '').includes('\n')) {
+    const text = String(payload == null ? '' : payload);
+    if (text.includes('\n')) {
+      const firstDelay = text.length > 400 ? 300 : 200;
       return [
-        { data: `\x1b[200~${payload}\x1b[201~`, delayMs: 0 },
-        { data: '\r', delayMs: 60 },
-        ...(process.platform === 'win32'
-          ? [{ data: '\r', delayMs: 120, retryOnlyIfNotRunning: true }]
-          : []),
+        { data: `\x1b[200~${text}\x1b[201~`, delayMs: 0 },
+        { data: '\r', delayMs: firstDelay, retryOnlyIfNotRunning: false },
+        { data: '\r', delayMs: firstDelay + 420, retryOnlyIfNotRunning: false },
       ];
     }
     return [
-      { data: `${payload}\r`, delayMs: 0 },
-      ...(process.platform === 'win32'
-        ? [{ data: '\r', delayMs: 100, retryOnlyIfNotRunning: true }]
-        : []),
+      { data: `${text}\r`, delayMs: 0 },
+      { data: '\r', delayMs: 180, retryOnlyIfNotRunning: false },
     ];
   }
 

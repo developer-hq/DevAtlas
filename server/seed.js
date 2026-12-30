@@ -174,7 +174,7 @@ function genericSeed(root, en = false) {
     },
     settings: {
       language: en ? 'en' : '',
-      defaultCli: 'claude',
+      defaultCli: 'agy',
       claudeCli: '',
       model: '',
       agyCli: '',
@@ -309,7 +309,7 @@ function englishDemoSeed(root) {
     },
     settings: {
       language: 'en',
-      defaultCli: 'claude',
+      defaultCli: 'agy',
       claudeCli: '',
       model: '',
       agyCli: '',
@@ -453,7 +453,7 @@ module.exports = function seed(root, options = {}) {
     },
     settings: {
       language: '',
-      defaultCli: 'claude',
+      defaultCli: 'agy',
       claudeCli: '',
       model: '',
       agyCli: '',

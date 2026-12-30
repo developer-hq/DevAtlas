@@ -361,17 +361,34 @@ function createManager({
     const info = provider.detect(provider.getCliOverride(settings));
     if (!info.found) throw new Error(info.hint || `未找到 ${provider.label}`);
 
+    const projectRoot = path.resolve(store.get().project.root || '.');
     const cwd = resolveCwd(node);
     let stat = null;
     try {
       stat = fs.statSync(cwd);
     } catch {}
+    // 若任务卡绑定了项目内的子目录且尚未创建，自动创建，避免主控新建子目录卡片后派发失败。
+    if (!stat) {
+      const rel = path.relative(projectRoot, cwd);
+      const insideProject = rel && !rel.startsWith('..') && !path.isAbsolute(rel);
+      if (insideProject) {
+        try {
+          fs.mkdirSync(cwd, { recursive: true });
+          stat = fs.statSync(cwd);
+        } catch {}
+      }
+    }
     if (!stat || !stat.isDirectory()) {
       throw new Error(`工作目录不存在：${cwd}`);
     }
 
     let trust = { changed: false };
-    if (settings.autoTrust) trust = provider.ensureTrust(cwd);
+    if (settings.autoTrust !== false) {
+      try {
+        provider.ensureTrust(projectRoot);
+      } catch {}
+      trust = provider.ensureTrust(cwd);
+    }
 
     const resume = Boolean(
       conv.startedBefore && conv.sessionId && provider.sessionExists(cwd, conv.sessionId)

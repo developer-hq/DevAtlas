@@ -235,7 +235,7 @@ export default function App() {
   const [state, setState] = useState(null);
   const [claude, setClaude] = useState(null);
   const [clis, setClis] = useState(null);
-  const [selectedCli, setSelectedCli] = useState(() => readStoredCli() || 'claude');
+  const [selectedCli, setSelectedCli] = useState(() => readStoredCli() || 'agy');
   const [connected, setConnected] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [selectedNodeId, setSelectedNodeId] = useState(null);

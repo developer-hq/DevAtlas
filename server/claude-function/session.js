@@ -76,6 +76,10 @@ class ClaudeSessionStrategy {
     if (profile.model) rest.push('--model', profile.model);
     if (profile.effort) rest.push('--effort', profile.effort);
     if (contextText) rest.push('--append-system-prompt', contextText);
+    const projectRoot = store.get()?.project?.root ? path.resolve(store.get().project.root) : '';
+    if (projectRoot && path.resolve(cwd || '.').toLowerCase() !== projectRoot.toLowerCase()) {
+      rest.push('--add-dir', projectRoot);
+    }
     const permMode = settings.permissionMode || 'auto';
     if (settings.skipPermissions) {
       rest.push('--dangerously-skip-permissions');
@@ -194,18 +198,27 @@ class ClaudeSessionStrategy {
 
   getReadyConfig() {
     return {
-      minWarmupMs: 2200,
+      minWarmupMs: 800,
       isReady: (snapshot) => PROMPT_RE.test(snapshot || ''),
     };
   }
 
   formatHandoffInput(payload) {
-    const steps = [{ data: `${payload}\r`, delayMs: 0 }];
-    // Windows ConPTY 下，首次回车后偶发需要补一次回车才会提交，保留既有行为。
-    if (process.platform === 'win32') {
-      steps.push({ data: '\r', delayMs: 80, retryOnlyIfNotRunning: false });
+    const text = String(payload == null ? '' : payload);
+    // 多行指令必须走 bracketed paste，并在粘贴块解析完成后独立发送 \r（Linux SSH 与 Windows 通用），
+    // 避免 Claude Code 把尾随 \r 吞进 [Pasted text #1 +N lines] 导致发过去后卡在输入框不运行。
+    if (text.includes('\n')) {
+      const firstDelay = text.length > 400 ? 320 : 220;
+      return [
+        { data: `\x1b[200~${text}\x1b[201~`, delayMs: 0 },
+        { data: '\r', delayMs: firstDelay, retryOnlyIfNotRunning: false },
+        { data: '\r', delayMs: firstDelay + 450, retryOnlyIfNotRunning: false },
+      ];
     }
-    return steps;
+    return [
+      { data: `${text}\r`, delayMs: 0 },
+      { data: '\r', delayMs: 180, retryOnlyIfNotRunning: false },
+    ];
   }
 
   /**

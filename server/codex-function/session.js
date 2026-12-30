@@ -96,6 +96,10 @@ class CodexSessionStrategy {
     // `codex resume <sessionId> [OPTIONS]` 是子命令，不是 `--resume`。
     if (resume && conv.sessionId) rest.push('resume', conv.sessionId);
     rest.push('--no-alt-screen', '-C', cwd, '-c', 'check_for_update_on_startup=false');
+    const projectRoot = store.get()?.project?.root ? path.resolve(store.get().project.root) : '';
+    if (projectRoot && path.resolve(cwd || '.').toLowerCase() !== projectRoot.toLowerCase()) {
+      rest.push('--add-dir', projectRoot);
+    }
 
     const devInstructions = this.buildDeveloperInstructions(conv, contextText, snapshotFile);
     // APPEND 到 developer prompt，同时保留 Codex 基础系统提示；绝不使用 model_instructions_file。
@@ -165,7 +169,7 @@ class CodexSessionStrategy {
 
   getReadyConfig() {
     return {
-      minWarmupMs: 2800,
+      minWarmupMs: 900,
       isReady: (snapshot) => {
         const text = stripAnsi(String(snapshot || ''));
         const tail = text.slice(-600);
@@ -177,11 +181,13 @@ class CodexSessionStrategy {
   }
 
   formatHandoffInput(payload) {
-    // 括号粘贴可避免多行内容被 TUI 逐行提交。
+    const text = String(payload == null ? '' : payload);
+    const firstDelay = text.length > 400 ? 300 : 200;
+    // 括号粘贴可避免多行内容被 TUI 逐行提交，并在解析后独立发送回车确保执行。
     return [
-      { data: `\x1b[200~${String(payload == null ? '' : payload)}\x1b[201~`, delayMs: 0 },
-      { data: '\r', delayMs: 120 },
-      { data: '\r', delayMs: 300, retryOnlyIfNotRunning: true },
+      { data: `\x1b[200~${text}\x1b[201~`, delayMs: 0 },
+      { data: '\r', delayMs: firstDelay, retryOnlyIfNotRunning: false },
+      { data: '\r', delayMs: firstDelay + 420, retryOnlyIfNotRunning: false },
     ];
   }
 

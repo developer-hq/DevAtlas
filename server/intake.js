@@ -22,9 +22,9 @@ const crypto = require('crypto');
 const LIVE_PTY = ['waiting', 'running', 'starting'];
 const TERMINAL_GONE = ['exited', 'stopped', 'stopping'];
 const READY_TIMEOUT_MS = 20000;
-const READY_POLL_MS = 120;
-const PUMP_INTERVAL_MS = 1500;
-const INTERRUPT_SETTLE_MS = 600;
+const READY_POLL_MS = 80;
+const PUMP_INTERVAL_MS = 800;
+const INTERRUPT_SETTLE_MS = 450;
 
 function asId(value) {
   return String(value == null ? '' : value).trim();

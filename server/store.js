@@ -132,7 +132,7 @@ function defaultMasterChat(existing = null, settingsOverride = null) {
       : (state && state.settings) || {};
   const langSource = settingsOverride ? { settings } : state;
   const en = getLanguage(langSource) === 'en';
-  const cliType = normalizeCliType(source?.cliType || settings.defaultCli || 'claude');
+  const cliType = normalizeCliType(source?.cliType || settings.defaultCli || 'agy');
   let status =
     source && typeof source.status === 'string' && source.status ? source.status : 'idle';
   if (LIVE_CONV_STATUSES.includes(status)) status = 'stopped';
@@ -214,7 +214,7 @@ function normalizeIntakeChat(raw, index = 1, settingsOverride = null) {
       : (state && state.settings) || {};
   const langSource = settingsOverride ? { settings } : state;
   const en = getLanguage(langSource) === 'en';
-  const cliType = normalizeCliType(source.cliType || settings.defaultCli || 'claude');
+  const cliType = normalizeCliType(source.cliType || settings.defaultCli || 'agy');
   let status =
     typeof source.status === 'string' && source.status ? source.status : 'idle';
   if (LIVE_CONV_STATUSES.includes(status)) status = 'stopped';
@@ -532,6 +532,13 @@ function normalize(raw) {
       next.masterChat = { ...next.masterChat, requireApproval: false };
     }
     next.settings.autoModeDefaulted = true;
+  }
+  // 一次性默认迁移：默认首选 Antigravity CLI (agy)。
+  if (!next.settings.agyDefaulted) {
+    if (!next.settings.defaultCli || next.settings.defaultCli === 'claude') {
+      next.settings.defaultCli = 'agy';
+    }
+    next.settings.agyDefaulted = true;
   }
   for (const key of [
     'agyCli',
@@ -884,7 +891,7 @@ function findConversation(convId) {
 function makeConversation(title, index = 1, extra = {}) {
   const explicit = String(title || '').trim();
   const cliType = normalizeCliType(
-    extra.cliType || (state && state.settings && state.settings.defaultCli) || 'claude'
+    extra.cliType || (state && state.settings && state.settings.defaultCli) || 'agy'
   );
   const parentConvId =
     typeof extra.parentConvId === 'string' && extra.parentConvId.trim()
@@ -1801,12 +1808,12 @@ function addIntakeChat(options = {}) {
   if (current.intakeChats.length >= MAX_INTAKE_CHATS) return null;
   const index = current.intakeChats.length + 1;
   const defaultCli =
-    options.cliType || current.masterChat?.cliType || current.settings?.defaultCli || 'claude';
+    options.cliType || current.masterChat?.cliType || current.settings?.defaultCli || 'agy';
   const intake = normalizeIntakeChat(
     {
       title: options.title,
       cliType: defaultCli,
-      deliveryMode: options.deliveryMode || 'wait_master',
+      deliveryMode: options.deliveryMode || 'immediate',
     },
     index,
     current.settings

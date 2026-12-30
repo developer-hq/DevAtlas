@@ -1,8 +1,8 @@
 const { BaseCliProvider } = require('./BaseCliProvider');
 
-// AI_CLI_ORDER 只包含能执行 headless AI 的 CLI；`shell` 永不参与 AI 生成。
-const AI_CLI_ORDER = ['claude', 'agy', 'codex'];
-const CLI_ORDER = ['claude', 'agy', 'codex', 'shell'];
+// AI_CLI_ORDER 只包含能执行 headless AI 的 CLI；`shell` 永不参与 AI 生成。首选 agy。
+const AI_CLI_ORDER = ['agy', 'claude', 'codex'];
+const CLI_ORDER = ['agy', 'claude', 'codex', 'shell'];
 
 const FALLBACK_META = {
   claude: { label: 'Claude Code', shortLabel: 'CC' },
@@ -32,7 +32,7 @@ function isValidCliType(value) {
 
 function normalizeCliType(value) {
   const id = String(value || '').trim().toLowerCase();
-  return CLI_ORDER.includes(id) ? id : 'claude';
+  return CLI_ORDER.includes(id) ? id : 'agy';
 }
 
 function toProvider(candidate) {

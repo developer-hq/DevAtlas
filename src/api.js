@@ -37,8 +37,8 @@ function shellLabel() {
 }
 
 export const CLI_OPTIONS = [
-  { id: 'claude', label: 'Claude Code', short: 'CC', kicker: 'CLAUDE CODE', isAiCli: true },
   { id: 'agy', label: 'Antigravity (agy)', short: 'AGY', kicker: 'ANTIGRAVITY CLI', isAiCli: true },
+  { id: 'claude', label: 'Claude Code', short: 'CC', kicker: 'CLAUDE CODE', isAiCli: true },
   { id: 'codex', label: 'Codex', short: 'CDX', kicker: 'CODEX CLI', isAiCli: true },
   {
     id: 'shell',

@@ -1212,7 +1212,7 @@ async function startServer(options = {}) {
     res.json({
       ...result,
       hasAnyAiCli: result.hasAnyAiCli,
-      defaultCli: state.settings?.defaultCli || 'claude',
+      defaultCli: state.settings?.defaultCli || 'agy',
     });
   });
 
@@ -1580,7 +1580,7 @@ async function startServer(options = {}) {
     const requestedCli = req.body?.cliType;
     const cliType = isValidCliType(requestedCli)
       ? normalizeCliType(requestedCli)
-      : normalizeCliType(store.get().settings?.defaultCli || 'claude');
+      : normalizeCliType(store.get().settings?.defaultCli || 'agy');
     const conv = store.addConversation(nodeId, title || undefined, {
       parentConvId,
       windowMode,
