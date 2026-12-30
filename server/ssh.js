@@ -591,16 +591,24 @@ function createSshManager({ broadcast } = {}) {
     };
   }
 
+  const REMOTE_PATH_PREAMBLE =
+    'export PATH="$HOME/.local/bin:$HOME/.volta/bin:$HOME/.fnm/current/bin:/usr/local/bin:$PATH"; ' +
+    'if [ -d "$HOME/.nvm/versions/node" ]; then _nv=$(ls -1 "$HOME/.nvm/versions/node" 2>/dev/null | sort -V | tail -n 1); [ -n "$_nv" ] && export PATH="$HOME/.nvm/versions/node/$_nv/bin:$PATH"; fi';
+
   async function testConnection(input = {}) {
     const target = resolveTargetWithConfig(input);
     const probe = [
+      REMOTE_PATH_PREAMBLE,
       'echo "HOME=$(printf %s "$HOME")"',
       'echo "UNAME=$(uname -sm 2>/dev/null || echo unknown)"',
       'echo "NODE=$(command -v node 2>/dev/null || true)"',
       'echo "NODEVER=$(node -v 2>/dev/null || true)"',
       'echo "PY3=$(command -v python3 2>/dev/null || true)"',
-    ].join('; ');
-    const res = await runSshCommand(target, probe, { timeoutMs: 18000 });
+    ].join('\n');
+    const res = await runSshCommand(target, 'sh -s', {
+      stdinBuffer: Buffer.from(`${probe}\n`, 'utf8'),
+      timeoutMs: 18000,
+    });
     if (res.code !== 0) {
       throw new Error(res.stderr.trim() || `SSH 连接失败（exit ${res.code}）`);
     }
@@ -654,8 +662,11 @@ home = os.path.expanduser("~")
 roots = [{"label": "~", "path": home}, {"label": "/", "path": "/"}]
 print(json.dumps({"current": cur, "parent": parent, "roots": roots, "entries": entries[:500]}))
 `.trim();
-    const cmd = `python3 -c ${shellQuote(pyScript)} ${shellQuote(reqDir)}`;
-    const res = await runSshCommand(target, cmd, { timeoutMs: 20000 });
+    const cmd = `python3 - ${shellQuote(reqDir)}`;
+    const res = await runSshCommand(target, cmd, {
+      stdinBuffer: Buffer.from(`${pyScript}\n`, 'utf8'),
+      timeoutMs: 20000,
+    });
     if (res.code !== 0) {
       throw new Error(res.stderr.trim() || `读取远端目录失败（exit ${res.code}）`);
     }
@@ -766,15 +777,21 @@ print(json.dumps({"current": cur, "parent": parent, "roots": roots, "entries": e
       const token = crypto.randomBytes(24).toString('hex');
       const readyFile = `/tmp/devatlas-remote-${sessionId.slice(0, 8)}.json`;
       const logFile = `/tmp/devatlas-remote-${sessionId.slice(0, 8)}.log`;
+      const nodeBin = probe.nodePath || 'node';
       const launchCmd = [
+        REMOTE_PATH_PREAMBLE,
         `mkdir -p ${shellQuote(resolvedRoot)}`,
         `rm -f ${shellQuote(readyFile)}`,
-        `nohup env DEVATLAS_REMOTE_MODE=1 DEVATLAS_REMOTE_TOKEN=${shellQuote(token)} DEVATLAS_READY_FILE=${shellQuote(readyFile)} PORT=0 HOST=127.0.0.1 node ${shellQuote(`${remoteDir}/server/index.js`)} --prod --remote-root ${shellQuote(resolvedRoot)} > ${shellQuote(logFile)} 2>&1 < /dev/null &`,
-        `i=0; while [ ! -s ${shellQuote(readyFile)} ] && [ $i -lt 100 ]; do sleep 0.15; i=$((i+1)); done`,
+        `nohup env DEVATLAS_REMOTE_MODE=1 DEVATLAS_REMOTE_TOKEN=${shellQuote(token)} DEVATLAS_READY_FILE=${shellQuote(readyFile)} PORT=0 HOST=127.0.0.1 ${shellQuote(nodeBin)} ${shellQuote(`${remoteDir}/server/index.js`)} --prod --remote-root ${shellQuote(resolvedRoot)} > ${shellQuote(logFile)} 2>&1 < /dev/null &`,
+        `i=0`,
+        `while [ ! -s ${shellQuote(readyFile)} ] && [ $i -lt 100 ]; do sleep 0.2 2>/dev/null || sleep 1; i=$((i+1)); done`,
         `if [ -s ${shellQuote(readyFile)} ]; then cat ${shellQuote(readyFile)}; else echo "ERR:$(tail -n 30 ${shellQuote(logFile)} 2>/dev/null)"; exit 1; fi`,
-      ].join('; ');
+      ].join('\n');
 
-      const launchRes = await runSshCommand(target, launchCmd, { timeoutMs: 30000 });
+      const launchRes = await runSshCommand(target, 'sh -s', {
+        stdinBuffer: Buffer.from(`${launchCmd}\n`, 'utf8'),
+        timeoutMs: 30000,
+      });
       if (launchRes.code !== 0) {
         throw new Error(
           launchRes.stdout.trim() || launchRes.stderr.trim() || '启动远端 DevAtlas Server 失败'
@@ -1039,7 +1056,10 @@ for line in out.splitlines():
         ports[p] = {"port": p, "process": proc}
 print(json.dumps(sorted(ports.values(), key=lambda x: x["port"])))
 `.trim();
-    const res = await runSshCommand(target, `python3 -c ${shellQuote(pyScript)}`, { timeoutMs: 12000 });
+    const res = await runSshCommand(target, 'python3 -', {
+      stdinBuffer: Buffer.from(`${pyScript}\n`, 'utf8'),
+      timeoutMs: 12000,
+    });
     if (res.code !== 0) return [];
     try {
       const list = JSON.parse(res.stdout.trim() || '[]');
