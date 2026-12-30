@@ -113,6 +113,7 @@ const store = require('./store');
 const workdoc = require('./workdoc');
 const images = require('./images');
 const { registry } = require('./cli/registry');
+const { applySystemEnv, clearSystemEnvCache } = require('./remote-env');
 const {
   buildContext,
   buildMinimalContext,
@@ -167,6 +168,7 @@ function createManager({
   onReset,
   onAgentIdle,
   onExit,
+  onDataChunk,
 } = {}) {
   const sessions = new Map();
   let idleTimer = null;
@@ -430,6 +432,23 @@ function createManager({
       spec.env.DEVATLAS_INTAKE_ID = conv.id;
     }
 
+    if (!spec.env || typeof spec.env !== 'object') spec.env = { ...process.env };
+    // 无论是本地桌面还是 SSH 远端，每次启动终端都同步系统最新环境变量（含代理与 AGY/Claude/Codex 登录态），
+    // 避免 DevAtlas 长驻后读到旧快照而必须重启软件。
+    try {
+      applySystemEnv(spec.env, { includePath: true });
+    } catch {}
+    if (process.env.DEVATLAS_REMOTE_MODE === '1') {
+      const browserShim = path.join(__dirname, '..', 'bin', 'remote-open-browser.js');
+      try {
+        if (fs.existsSync(browserShim)) {
+          try {
+            fs.chmodSync(browserShim, 0o755);
+          } catch {}
+          spec.env.BROWSER = browserShim;
+        }
+      } catch {}
+    }
     const cols = Math.max(20, Math.min(400, Number(options.cols) || 108));
     const rows = Math.max(6, Math.min(200, Number(options.rows) || 30));
 
@@ -533,6 +552,7 @@ function createManager({
         callHook(onRunning, convId);
       }
       broadcastTerminal(convId, { type: 'data', convId, data });
+      callHook(onDataChunk, convId, data);
     });
 
     child.onExit(({ exitCode }) => {
@@ -643,6 +663,8 @@ function createManager({
       sessions.delete(convId);
       await new Promise((resolve) => setTimeout(resolve, 350));
     }
+    // 重启单个对话时强制失效缓存，立刻读取最新系统环境变量 / 代理 / 登录凭据。
+    clearSystemEnvCache();
     return start(convId, options);
   }
 

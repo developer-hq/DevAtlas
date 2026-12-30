@@ -768,6 +768,28 @@ export default function FileExplorer({
               ⬇ {isEn ? 'Download File' : '下载到本地'}
             </a>
           )}
+          {!ctxMenu.entry.isDir && sshSession && (
+            <button
+              type="button"
+              className="terminal-ctx-item"
+              onClick={async () => {
+                const target = ctxMenu.entry.relPath;
+                const name = ctxMenu.entry.name;
+                setCtxMenu(null);
+                try {
+                  await api.openRemoteFileLocally(target);
+                  onNotify?.(
+                    isEn ? `Opened ${name} with local default app` : `已用本机默认应用打开：${name}`,
+                    'ok'
+                  );
+                } catch (err) {
+                  onNotify?.(err?.message || '本机打开失败', 'error');
+                }
+              }}
+            >
+              🖥️ {isEn ? 'Open with Local Default App' : '用本机默认应用打开'}
+            </button>
+          )}
           <div className="terminal-ctx-sep" />
           <button
             type="button"

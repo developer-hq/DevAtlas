@@ -75,13 +75,18 @@ function mergePaths(parts, delimiter) {
 }
 
 /**
- * Hydrate PATH and locale when DevAtlas runs as a packaged GUI app (especially
- * macOS Finder/Dock launches where login shell profiles are not sourced).
+ * Hydrate PATH, proxy, CLI auth env vars, and locale when DevAtlas runs as a
+ * packaged GUI app (macOS Finder/Dock, Linux desktop, or Windows).
  */
 function hydrateEnvironment() {
   if (process.platform === 'darwin' && !process.env.LANG) {
     process.env.LANG = 'en_US.UTF-8';
   }
+
+  try {
+    const { applySystemEnv } = require('../server/remote-env');
+    applySystemEnv(process.env, { force: true, includePath: true });
+  } catch {}
 
   if (process.platform !== 'darwin' && process.platform !== 'linux') {
     return;

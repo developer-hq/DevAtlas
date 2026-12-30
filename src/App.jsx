@@ -328,7 +328,12 @@ export default function App() {
     maxOpenTabs: 8,
     maxMemoryMB: 32,
   });
-  const [sshStatus, setSshStatus] = useState({ connected: false, session: null, forwards: [] });
+  const [sshStatus, setSshStatus] = useState({
+    connected: false,
+    autoForwardEnabled: true,
+    session: null,
+    forwards: [],
+  });
   const [sshModal, setSshModal] = useState({ open: false, tab: 'hosts' });
 
   useEffect(() => {
@@ -365,10 +370,10 @@ export default function App() {
     });
   }, [clis]);
 
-  const notify = useCallback((message, tone = 'error') => {
+  const notify = useCallback((message, tone = 'error', action = null) => {
     window.clearTimeout(toastTimer.current);
-    setToast({ message, tone });
-    toastTimer.current = window.setTimeout(() => setToast(null), 4200);
+    setToast({ message, tone, action });
+    toastTimer.current = window.setTimeout(() => setToast(null), action ? 7500 : 4200);
   }, []);
 
   const refreshWorkspaces = useCallback(async () => {
@@ -432,6 +437,7 @@ export default function App() {
       if (sshInfo && sshInfo.ok) {
         setSshStatus({
           connected: Boolean(sshInfo.connected),
+          autoForwardEnabled: sshInfo.autoForwardEnabled !== false,
           session: sshInfo.session || null,
           forwards: Array.isArray(sshInfo.forwards) ? sshInfo.forwards : [],
         });
@@ -972,6 +978,24 @@ export default function App() {
         }
         if (message.type === 'ssh-status' && message.status) {
           setSshStatus(message.status);
+        }
+        if (message.type === 'ssh-port-auto-forwarded' && message.forward) {
+          const fwd = message.forward;
+          const url = fwd.url || `http://127.0.0.1:${fwd.localPort}`;
+          notify(
+            isEnglishNow()
+              ? `Auto-forwarded remote :${fwd.remotePort} → ${url}`
+              : `⚡ 已自动转发远端 :${fwd.remotePort} → ${url}`,
+            'ok',
+            {
+              label: isEnglishNow() ? '↗ Open in Browser' : '↗ 本地浏览器打开',
+              onClick: () => {
+                api.openLink(url).catch(() => {
+                  window.open(url, '_blank', 'noopener');
+                });
+              },
+            }
+          );
         }
         if (message.type === 'notice') notify(message.message, message.level === 'info' ? 'info' : 'error');
         if (message.type === 'conv-handoff' && message.convId) {
@@ -3729,7 +3753,22 @@ export default function App() {
 
       {toast && (
         <div className={`toast ${toast.tone}`} onMouseDown={() => setToast(null)}>
-          {toast.message}
+          <span>{toast.message}</span>
+          {toast.action && (
+            <button
+              type="button"
+              className="toast-action"
+              onMouseDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                const fn = toast.action.onClick;
+                setToast(null);
+                fn?.();
+              }}
+            >
+              {toast.action.label}
+            </button>
+          )}
         </div>
       )}
     </div>

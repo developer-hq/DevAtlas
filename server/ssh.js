@@ -531,7 +531,9 @@ function pingTunnelHealth(localPort, token) {
 function createSshManager({ broadcast } = {}) {
   let active = null; // { id, host, hostName, user, port, identityFile, proxyJump, remoteRoot, localPort, remotePort, token, status, error, tunnelProc, connectedAt, remoteInfo }
   let savedPasswordByHost = new Map(); // RAM-only session password cache
-  const forwards = new Map(); // id -> { id, host, localPort, remoteHost, remotePort, label, status, error, proc, createdAt }
+  let autoForwardEnabled = true;
+  const forwards = new Map(); // id -> { id, host, localPort, remoteHost, remotePort, label, auto, status, error, proc, createdAt }
+  const pendingForwardsByPort = new Map(); // `${host}:${remotePort}` -> Promise
 
   function emitStatus() {
     if (typeof broadcast !== 'function') return;
@@ -546,6 +548,7 @@ function createSshManager({ broadcast } = {}) {
   function getStatus() {
     return {
       connected: Boolean(active && active.status === 'connected'),
+      autoForwardEnabled,
       session: active
         ? {
             id: active.id,
@@ -566,6 +569,12 @@ function createSshManager({ broadcast } = {}) {
         : null,
       forwards: listForwards(),
     };
+  }
+
+  function setAutoForwardEnabled(enabled) {
+    autoForwardEnabled = Boolean(enabled);
+    emitStatus();
+    return autoForwardEnabled;
   }
 
   function getActiveProxyTarget() {
@@ -878,6 +887,7 @@ print(json.dumps({'reused': True, 'port': port, 'pid': pid, 'token': token}))
       if (!remoteMeta) {
         const launchCmd = [
           REMOTE_PATH_PREAMBLE,
+          `[ -r /etc/environment ] && set -a && . /etc/environment 2>/dev/null && set +a || true`,
           `mkdir -p ${shellQuote(resolvedRoot)} ${shellQuote(daemonDir)}`,
           `rm -f ${shellQuote(readyFile)}`,
           `nohup env DEVATLAS_REMOTE_MODE=1 DEVATLAS_REMOTE_TOKEN=${shellQuote(token)} DEVATLAS_READY_FILE=${shellQuote(readyFile)} PORT=0 HOST=127.0.0.1 ${shellQuote(nodeBin)} ${shellQuote(`${remoteDir}/server/index.js`)} --prod --remote-root ${shellQuote(resolvedRoot)} > ${shellQuote(logFile)} 2>&1 < /dev/null &`,
@@ -1025,6 +1035,7 @@ print(json.dumps({'reused': True, 'port': port, 'pid': pid, 'token': token}))
       remoteHost: f.remoteHost,
       remotePort: f.remotePort,
       label: f.label,
+      auto: Boolean(f.auto),
       status: f.status,
       error: f.error || '',
       url: `http://127.0.0.1:${f.localPort}`,
@@ -1072,6 +1083,7 @@ print(json.dumps({'reused': True, 'port': port, 'pid': pid, 'token': token}))
       remoteHost,
       remotePort,
       label: label || `${remoteHost}:${remotePort}`,
+      auto: Boolean(input.auto),
       status: 'starting',
       error: '',
       proc,
@@ -1137,6 +1149,182 @@ print(json.dumps({'reused': True, 'port': port, 'pid': pid, 'token': token}))
     forwards.delete(id);
     emitStatus();
     return true;
+  }
+
+  function isLoopbackHost(hostname) {
+    const h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+    return h === 'localhost' || h === '127.0.0.1' || h === '0.0.0.0' || h === '::1' || h === '::';
+  }
+
+  function isPortFree(port, host = '127.0.0.1') {
+    return new Promise((resolve) => {
+      const tester = net.createServer();
+      tester.unref();
+      tester.once('error', () => resolve(false));
+      tester.once('listening', () => tester.close(() => resolve(true)));
+      tester.listen(port, host);
+    });
+  }
+
+  async function ensureForwardForPort({ host = '', remotePort, label = '', auto = true } = {}) {
+    const targetHost = host || active?.host;
+    const rPort = validatePort(remotePort, 0);
+    if (!targetHost || !rPort) throw new Error('无效的远端端口或 SSH 主机');
+
+    // Reuse existing active forward for the same (host, remotePort)
+    for (const existing of forwards.values()) {
+      if (
+        existing.status === 'active' &&
+        existing.host === targetHost &&
+        existing.remotePort === rPort
+      ) {
+        return { forward: listForwards().find((f) => f.id === existing.id), reused: true };
+      }
+    }
+
+    // Deduplicate concurrent forward requests for the same port
+    const key = `${targetHost}:${rPort}`;
+    if (pendingForwardsByPort.has(key)) {
+      return pendingForwardsByPort.get(key);
+    }
+
+    const job = (async () => {
+      // Prefer same local port (essential for OAuth redirect_uri), fall back to free port if busy
+      let localPort = rPort;
+      const free = await isPortFree(rPort, '127.0.0.1');
+      if (!free) {
+        localPort = await findFreePort('127.0.0.1');
+      }
+      const fwd = await addForward({
+        host: targetHost,
+        localPort,
+        remoteHost: '127.0.0.1',
+        remotePort: rPort,
+        label: label || `Auto :${rPort}`,
+        auto,
+      });
+      return { forward: fwd, reused: false };
+    })();
+
+    pendingForwardsByPort.set(key, job);
+    try {
+      return await job;
+    } finally {
+      pendingForwardsByPort.delete(key);
+    }
+  }
+
+  /**
+   * VS Code Remote-SSH style URL opener:
+   *  - External URLs open directly in the user's local default browser (also auto-forwarding
+   *    any localhost OAuth `redirect_uri` / `callback` port in query parameters!).
+   *  - Loopback URLs (localhost / 127.0.0.1 / 0.0.0.0 / [::1]) automatically create or reuse
+   *    an SSH local port forward, rewrite host:port to 127.0.0.1:<localPort>, and open locally.
+   */
+  async function resolveAndOpenRemoteUrl(rawUrl, { openExternal } = {}) {
+    const value = String(rawUrl || '').trim();
+    if (!/^https?:\/\//i.test(value)) {
+      throw new Error('仅支持 http(s):// 链接');
+    }
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch {
+      throw new Error(`无效链接：${value}`);
+    }
+
+    let finalUrl = value;
+    let forwarded = null;
+
+    if (active && active.status === 'connected') {
+      if (isLoopbackHost(parsed.hostname)) {
+        const defaultPort = parsed.protocol === 'https:' ? 443 : 80;
+        const rPort = parsed.port ? validatePort(parsed.port, defaultPort) : defaultPort;
+        if (rPort && rPort !== active.remotePort) {
+          const ensured = await ensureForwardForPort({
+            host: active.host,
+            remotePort: rPort,
+            label: `Auto :${rPort}`,
+            auto: true,
+          });
+          forwarded = ensured.forward;
+          const rewritten = new URL(value);
+          rewritten.hostname = '127.0.0.1';
+          rewritten.port = String(forwarded.localPort);
+          finalUrl = rewritten.toString();
+        }
+      } else {
+        // Check OAuth query params (`redirect_uri`, `callback`, etc.) for loopback callback ports!
+        for (const [, paramVal] of parsed.searchParams.entries()) {
+          if (!/^https?:\/\//i.test(paramVal)) continue;
+          try {
+            const cbUrl = new URL(paramVal);
+            if (isLoopbackHost(cbUrl.hostname) && cbUrl.port) {
+              const cbPort = validatePort(cbUrl.port, 0);
+              if (cbPort) {
+                const ensured = await ensureForwardForPort({
+                  host: active.host,
+                  remotePort: cbPort,
+                  label: `OAuth :${cbPort}`,
+                  auto: true,
+                });
+                forwarded = ensured.forward;
+              }
+            }
+          } catch {}
+        }
+      }
+    }
+
+    if (typeof openExternal === 'function') {
+      await openExternal(finalUrl);
+    }
+    return {
+      ok: true,
+      kind: 'url',
+      originalUrl: value,
+      openedUrl: finalUrl,
+      target: finalUrl,
+      name: finalUrl,
+      forwarded,
+    };
+  }
+
+  async function handleRemotePortsEvent({ added = [], removed = [] } = {}) {
+    if (!active || active.status !== 'connected') return;
+    const host = active.host;
+
+    // Auto-clean auto-forwarded ports whose remote listener stopped
+    if (Array.isArray(removed) && removed.length) {
+      const removedSet = new Set(removed.map(Number));
+      for (const entry of Array.from(forwards.values())) {
+        if (entry.auto && entry.host === host && removedSet.has(entry.remotePort)) {
+          removeForward(entry.id);
+        }
+      }
+    }
+
+    if (!autoForwardEnabled || !Array.isArray(added) || !added.length) return;
+    for (const rawPort of added) {
+      const port = validatePort(rawPort, 0);
+      if (!port || port === active.remotePort) continue;
+      try {
+        const { forward, reused } = await ensureForwardForPort({
+          host,
+          remotePort: port,
+          label: `Auto :${port}`,
+          auto: true,
+        });
+        if (!reused && forward && typeof broadcast === 'function') {
+          broadcast({
+            type: 'ssh-port-auto-forwarded',
+            forward,
+          });
+        }
+      } catch (err) {
+        console.error('[ssh] auto-forward failed for port', port, err.message);
+      }
+    }
   }
 
   async function scanRemotePorts(input = {}) {
@@ -1224,9 +1412,13 @@ print(json.dumps(sorted(ports.values(), key=lambda x: x["port"])))
     reconnect,
     getStatus,
     getActiveProxyTarget,
+    setAutoForwardEnabled,
     listForwards,
     addForward,
     removeForward,
+    ensureForwardForPort,
+    resolveAndOpenRemoteUrl,
+    handleRemotePortsEvent,
     scanRemotePorts,
     openInVsCode,
     stopAll,

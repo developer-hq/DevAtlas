@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { api } from './api.js';
 import { useI18n } from './i18n.js';
+import PathAutocompleteInput from './PathAutocompleteInput.jsx';
 
 const IS_MAC =
   typeof navigator !== 'undefined' &&
@@ -236,10 +237,12 @@ export default function SettingsDialog({
             </div>
             <label className="field">
               <span>{t('settings.projectRoot')}</span>
-              <input
+              <PathAutocompleteInput
+                mode="local"
                 value={form.projectRoot}
-                onChange={(event) => update({ projectRoot: event.target.value })}
+                onChange={(next) => update({ projectRoot: next })}
                 placeholder={PROJECT_PLACEHOLDER}
+                testId="settings-project-root-input"
               />
               <small>
                 {lang === 'en'

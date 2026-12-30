@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
 import { useI18n } from './i18n.js';
 import { confirmDialog } from './confirm.js';
+import PathAutocompleteInput from './PathAutocompleteInput.jsx';
 
 const EMPTY_HOST = {
   alias: '',
@@ -60,6 +61,10 @@ export default function SshRemoteModal({
 
   // Port forwarding tab state
   const [forwards, setForwards] = useState([]);
+  const [autoForwardEnabled, setAutoForwardEnabled] = useState(
+    sshStatus?.autoForwardEnabled !== false
+  );
+  const [autoFwdBusy, setAutoFwdBusy] = useState(false);
   const [fwdHost, setFwdHost] = useState('');
   const [fwdRemotePort, setFwdRemotePort] = useState('');
   const [fwdLocalPort, setFwdLocalPort] = useState('');
@@ -81,6 +86,9 @@ export default function SshRemoteModal({
       if (Array.isArray(res?.hosts)) setHosts(res.hosts);
       if (res?.configFile) setConfigFile(res.configFile);
       if (Array.isArray(res?.forwards)) setForwards(res.forwards);
+      if (typeof res?.autoForwardEnabled === 'boolean') {
+        setAutoForwardEnabled(res.autoForwardEnabled);
+      }
       if (res?.session?.host) setFwdHost((prev) => prev || res.session.host);
       onStatusChangeRef.current?.(res);
     } catch (err) {
@@ -102,6 +110,9 @@ export default function SshRemoteModal({
 
   useEffect(() => {
     if (Array.isArray(sshStatus?.forwards)) setForwards(sshStatus.forwards);
+    if (typeof sshStatus?.autoForwardEnabled === 'boolean') {
+      setAutoForwardEnabled(sshStatus.autoForwardEnabled);
+    }
     if (sshStatus?.session?.host) setFwdHost((prev) => prev || sshStatus.session.host);
   }, [sshStatus]);
 
@@ -326,6 +337,30 @@ export default function SshRemoteModal({
     }
   };
 
+  const handleToggleAutoForward = async () => {
+    const next = !autoForwardEnabled;
+    setAutoFwdBusy(true);
+    try {
+      const res = await api.setSshAutoForward(next);
+      const actual = typeof res?.autoForwardEnabled === 'boolean' ? res.autoForwardEnabled : next;
+      setAutoForwardEnabled(actual);
+      onNotify?.(
+        actual
+          ? isEn
+            ? 'Auto port forwarding enabled (like VS Code)'
+            : '已开启远端新端口自动转发（类 VS Code）'
+          : isEn
+            ? 'Auto port forwarding paused'
+            : '已关闭远端新端口自动转发',
+        'ok'
+      );
+    } catch (err) {
+      onNotify?.(err.message || '切换失败', 'error');
+    } finally {
+      setAutoFwdBusy(false);
+    }
+  };
+
   const handleDisconnect = async () => {
     try {
       const res = await api.disconnectSsh();
@@ -453,12 +488,15 @@ export default function SshRemoteModal({
                     >
                       ↑ {isEn ? 'Up' : '上级'}
                     </button>
-                    <input
+                    <PathAutocompleteInput
+                      mode="remote"
+                      sshHost={browsingHost}
                       value={remotePath}
-                      onChange={(e) => setRemotePath(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter') loadRemoteDir(browsingHost, remotePath);
-                      }}
+                      onChange={setRemotePath}
+                      onSubmit={(p) => loadRemoteDir(browsingHost, p)}
+                      submitOnSelect
+                      placeholder="/home/user/project"
+                      testId="ssh-path-input"
                     />
                     <button
                       type="button"
@@ -750,6 +788,34 @@ export default function SshRemoteModal({
 
           {tab === 'ports' && (
             <div className="ssh-ports-panel" data-testid="ssh-ports-panel">
+              <div className="ssh-autofwd-bar">
+                <div className="ssh-autofwd-desc">
+                  <strong>
+                    ⚡ {isEn ? 'Auto Port Forwarding & Local Browser Open' : '远端新端口自动转发 & 本地默认浏览器直开'}
+                  </strong>
+                  <span>
+                    {isEn
+                      ? 'Automatically forwards new remote listeners (Vite / Next / FastAPI / Jupyter) to 127.0.0.1 and intercepts Ctrl+Click & remote $BROWSER URLs.'
+                      : '自动监听远端新启服务端口并转发到本机 127.0.0.1；终端 Ctrl+点击或远端 CLI 调用 $BROWSER 打开 localhost/外链时，自动转发并在本机默认浏览器打开。'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={`ssh-autofwd-toggle ${autoForwardEnabled ? 'is-on' : ''}`}
+                  disabled={autoFwdBusy}
+                  data-testid="ssh-autofwd-toggle"
+                  onClick={handleToggleAutoForward}
+                >
+                  {autoForwardEnabled
+                    ? isEn
+                      ? 'Auto-Forward: ON'
+                      : '自动转发：开'
+                    : isEn
+                      ? 'Auto-Forward: OFF'
+                      : '自动转发：关'}
+                </button>
+              </div>
+
               <div className="ssh-ports-form">
                 <select
                   className="cli-select"
@@ -838,7 +904,10 @@ export default function SshRemoteModal({
                     <div className={`ssh-forward-row is-${f.status}`} key={f.id}>
                       <span className={`fe-ssh-dot is-${f.status === 'active' ? 'connected' : 'disconnected'}`} />
                       <div className="ssh-forward-meta">
-                        <strong>{f.label}</strong>
+                        <div className="ssh-forward-title">
+                          <strong>{f.label}</strong>
+                          {f.auto && <span className="ssh-chip is-auto">AUTO</span>}
+                        </div>
                         <code>
                           127.0.0.1:{f.localPort} → {f.host} ({f.remoteHost}:{f.remotePort})
                         </code>

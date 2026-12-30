@@ -6,6 +6,7 @@ import { FirstMessageBubble, useFirstMessageTip } from './FirstMessageTip.jsx';
 import { ProjectSkillLibraryCard, resolveMountedSkills } from './SkillLibraryPanel.jsx';
 import MasterChatPanel from './MasterChatPanel.jsx';
 import { confirmDialog } from './confirm.js';
+import PathAutocompleteInput from './PathAutocompleteInput.jsx';
 
 const SWATCHES = ['#e8b45f', '#6fcf97', '#e07a8b', '#6aa9f0', '#b79bf0', '#8b9bb4', '#62c6c9'];
 const TASK_FIELDS = ['why', 'discussed', 'steps', 'progress', 'blocker', 'next'];
@@ -480,11 +481,17 @@ export default function Inspector({
             <span>
               {isEn ? 'Working Directory (relative to project root)' : '工作目录（相对项目根目录）'}
             </span>
-            <input
+            <PathAutocompleteInput
+              mode="workspace"
               value={draft.cwd}
-              onChange={(event) => setDraft({ ...draft, cwd: event.target.value })}
+              onChange={(next) => setDraft({ ...draft, cwd: next })}
               onBlur={commitDraft}
+              onSubmit={(next) => {
+                setDraft({ ...draft, cwd: next });
+                if (next !== node.cwd) onSaveNode(node.id, { cwd: next });
+              }}
               placeholder={t('inspector.workingDirPlaceholder')}
+              testId="inspector-cwd-input"
             />
           </label>
           <div className="field">

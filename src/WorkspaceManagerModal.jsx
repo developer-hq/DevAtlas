@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from './api.js';
 import { useI18n } from './i18n.js';
 import { confirmDialog } from './confirm.js';
+import PathAutocompleteInput from './PathAutocompleteInput.jsx';
 import './WorkspaceManagerModal.css';
 
 const ACCENT_COLORS = [
@@ -851,10 +852,17 @@ export default function WorkspaceManagerModal({
               <label className="field" style={{ margin: 0 }}>
                 <span>{t('workspace.open.pathLabel')}</span>
                 <div className="ws-path-row">
-                  <input
+                  <PathAutocompleteInput
+                    mode="local"
                     value={openForm.root}
-                    onChange={(e) => setOpenForm((prev) => ({ ...prev, root: e.target.value }))}
+                    onChange={(next) =>
+                      setOpenForm((prev) => ({
+                        ...prev,
+                        root: next,
+                      }))
+                    }
                     placeholder={t('workspace.open.pathPlaceholder')}
+                    testId="ws-open-root-input"
                   />
                   {isDesktop && (
                     <button
@@ -985,12 +993,14 @@ export default function WorkspaceManagerModal({
               <label className="field" style={{ margin: 0 }}>
                 <span>{t('workspace.migrate.targetLabel')}</span>
                 <div className="ws-path-row">
-                  <input
+                  <PathAutocompleteInput
+                    mode="local"
                     value={migrateForm.targetRoot}
-                    onChange={(e) =>
-                      setMigrateForm((prev) => ({ ...prev, targetRoot: e.target.value }))
+                    onChange={(next) =>
+                      setMigrateForm((prev) => ({ ...prev, targetRoot: next }))
                     }
                     placeholder={t('workspace.migrate.targetPlaceholder')}
+                    testId="ws-migrate-target-input"
                   />
                   {isDesktop && (
                     <button

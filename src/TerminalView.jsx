@@ -531,6 +531,14 @@ const TerminalView = React.forwardRef(function TerminalView(
             );
             return;
           }
+          if (res?.forwarded) {
+            const msg =
+              getLang() === 'en'
+                ? `Auto-forwarded remote :${res.forwarded.remotePort} → opened ${res.openedUrl}`
+                : `已自动转发远端 :${res.forwarded.remotePort} 并在本地浏览器打开 ${res.openedUrl}`;
+            onNotifyRef.current?.(msg, 'ok');
+            return;
+          }
           const label = res?.name || formatLinkPreview(value, 48);
           onNotifyRef.current?.(tRef.current('terminal.linkOpened', { target: label }), 'ok');
         })

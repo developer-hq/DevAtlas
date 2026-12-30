@@ -388,6 +388,10 @@ export const api = {
   disconnectSsh: () => request('/api/ssh/disconnect', { method: 'POST' }),
   reconnectSsh: () => request('/api/ssh/reconnect', { method: 'POST' }),
   listSshForwards: () => request('/api/ssh/forwards'),
+  setSshAutoForward: (enabled) =>
+    request('/api/ssh/auto-forward', { method: 'PATCH', body: { enabled: Boolean(enabled) } }),
+  openRemoteFileLocally: (relPath) =>
+    request('/api/ssh/open-local-file', { method: 'POST', body: { path: relPath } }),
   addSshForward: (payload) => request('/api/ssh/forwards', { method: 'POST', body: payload }),
   removeSshForward: (id) =>
     request(`/api/ssh/forwards/${encodeURIComponent(id)}`, { method: 'DELETE' }),

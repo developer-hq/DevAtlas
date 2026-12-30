@@ -15,6 +15,8 @@ const workspaces = require('./workspaces');
 const images = require('./images');
 const files = require('./files');
 const { createSshManager } = require('./ssh');
+const { createPortWatcher } = require('./port-watcher');
+const { applySystemEnv, redactProxyUrl } = require('./remote-env');
 const claude = require('./claude');
 const { registry, normalizeCliType, isValidCliType } = require('./cli/registry');
 const { createCliInstaller } = require('./cli/installer');
@@ -33,7 +35,12 @@ const naming = require('./naming');
 const summary = require('./summary');
 const skills = require('./skills');
 
-const DEFAULT_PORT = Number(process.env.PORT) || 5178;
+const DEFAULT_PORT =
+  process.env.PORT !== undefined &&
+  process.env.PORT !== '' &&
+  Number.isFinite(Number(process.env.PORT))
+    ? Number(process.env.PORT)
+    : 5178;
 const DEFAULT_HOST = process.env.HOST || '127.0.0.1';
 const DEFAULT_PROD = process.argv.includes('--prod') || process.env.NODE_ENV === 'production';
 const DIST = path.join(store.ROOT, 'dist');
@@ -324,6 +331,7 @@ function isLocalGatewayOnlyRoute(pathname) {
   if (!pathname || !pathname.startsWith('/api/')) return true;
   if (pathname === '/api/health') return true;
   if (pathname === '/api/open-vscode') return true;
+  if (pathname === '/api/open-link') return true;
   if (pathname === '/api/windows/new') return true;
   if (pathname === '/api/workspaces' || pathname.startsWith('/api/workspaces/')) return true;
   if (pathname === '/api/ssh' || pathname.startsWith('/api/ssh/')) return true;
@@ -339,6 +347,16 @@ async function startServer(options = {}) {
   const autoPort = Boolean(options.autoPort);
   const isDesktop = Boolean(options.isDesktop);
   const remoteMode = Boolean(options.remoteMode || process.env.DEVATLAS_REMOTE_MODE === '1');
+  try {
+    const inherited = applySystemEnv(process.env, { force: true, includePath: true });
+    if (inherited.proxyKeys.length > 0) {
+      const preview = inherited.proxyKeys
+        .slice(0, 6)
+        .map((k) => `${k}=${redactProxyUrl(process.env[k] || process.env[k.toUpperCase()] || '')}`)
+        .join(', ');
+      log(`system env & proxy inherited (${inherited.source}, ${inherited.appliedKeys.length} vars): ${preview}`);
+    }
+  } catch {}
   const remoteToken = String(options.remoteToken || process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
   const readyFile = String(options.readyFile || process.env.DEVATLAS_READY_FILE || '').trim();
   const remoteRootArg = readArgValue('--remote-root');
@@ -516,6 +534,7 @@ async function startServer(options = {}) {
   let dispatcher = null;
   let master = null;
   let intake = null;
+  let portWatcher = null;
   const cliInstaller = createCliInstaller({ registry, store, broadcast });
   const isMasterConv = (convId) => convId === store.MASTER_CONV_ID;
   const isIntakeConv = (convId) => {
@@ -572,6 +591,7 @@ async function startServer(options = {}) {
       dispatcher?.onConvReset(convId);
     },
     onAgentIdle: (convId) => notifications?.handleAgentIdle(convId),
+    onDataChunk: (_convId, chunk) => portWatcher?.notifyTerminalOutput(chunk),
   });
   notifications = createNotificationManager({
     store,
@@ -2422,12 +2442,74 @@ async function startServer(options = {}) {
   });
 
   // 终端 Ctrl+Click 打开链接或本地文件（系统默认方式打开 PDF / HTML / 图片 / 代码 / 网页）
+  // SSH 远端模式下：http(s):// 链接在本地默认浏览器打开（回环端口自动建立 SSH 转发），
+  // 远端文件路径交由远端解析后在 DevAtlas 内置预览器中打开。
   app.post(
     '/api/open-link',
     asyncRoute(async (req, res) => {
       const rawTarget = asString(req.body?.target, 4000).trim();
       if (!rawTarget) return res.status(400).json({ ok: false, error: '缺少链接或路径' });
       const convId = asString(req.body?.convId, 80).trim();
+      const openExternalFn = async (urlStr) => {
+        if (onOpenExternal) await onOpenExternal(urlStr);
+        else openWithOsDefault(urlStr, { isUrl: true });
+      };
+
+      const proxyTarget = !remoteMode && ssh ? ssh.getActiveProxyTarget() : null;
+      if (proxyTarget) {
+        const cleaned = rawTarget
+          .replace(/^['"`<（(]+/, '')
+          .replace(/['"`>）),;，。；]+$/, '')
+          .trim();
+        if (/^https?:\/\//i.test(cleaned)) {
+          try {
+            const result = await ssh.resolveAndOpenRemoteUrl(cleaned, {
+              openExternal: openExternalFn,
+            });
+            return res.json(result);
+          } catch (error) {
+            return res.status(500).json({ ok: false, error: error?.message || String(error) });
+          }
+        }
+        // Non-URL file path while connected to SSH remote -> forward to remote server so it
+        // resolves remote relative paths and returns `{ openInPreview: true, relPath }`.
+        try {
+          const remoteRes = await new Promise((resolve, reject) => {
+            const payload = Buffer.from(JSON.stringify({ target: rawTarget, convId }), 'utf8');
+            const rReq = http.request(
+              {
+                host: proxyTarget.host,
+                port: proxyTarget.port,
+                path: '/api/open-link',
+                method: 'POST',
+                headers: {
+                  'content-type': 'application/json',
+                  'content-length': payload.length,
+                  ...(proxyTarget.token ? { 'x-devatlas-token': proxyTarget.token } : {}),
+                },
+              },
+              (rRes) => {
+                const chunks = [];
+                rRes.on('data', (c) => chunks.push(c));
+                rRes.on('end', () => {
+                  let json = null;
+                  try {
+                    json = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                  } catch {}
+                  resolve({ status: rRes.statusCode || 500, json });
+                });
+              }
+            );
+            rReq.on('error', reject);
+            rReq.write(payload);
+            rReq.end();
+          });
+          return res.status(remoteRes.status).json(remoteRes.json || { ok: false, error: '远端路径解析失败' });
+        } catch (error) {
+          return res.status(502).json({ ok: false, error: error?.message || String(error) });
+        }
+      }
+
       const found = convId ? store.findConversation(convId) : null;
       const projectRoot = store.get().project?.root || '';
       const convCwd = found ? pty.resolveCwd(found.node) : projectRoot;
@@ -2443,8 +2525,7 @@ async function startServer(options = {}) {
       }
       try {
         if (resolved.kind === 'url') {
-          if (onOpenExternal) await onOpenExternal(resolved.target);
-          else openWithOsDefault(resolved.target, { isUrl: true });
+          await openExternalFn(resolved.target);
         } else if (remoteMode) {
           // On SSH remote hosts, return workspace-relative path so the local UI opens it
           // directly inside DevAtlas's built-in File Previewer (PDF / MD / HTML / Code).
@@ -2476,6 +2557,16 @@ async function startServer(options = {}) {
       });
     })
   );
+
+  // Remote $BROWSER shim callback: broadcasts URL back through SSH tunnel to open in local browser
+  if (remoteMode) {
+    app.post('/api/remote-open-url', (req, res) => {
+      const url = asString(req.body?.url, 4000).trim();
+      if (!url) return res.status(400).json({ ok: false, error: 'Missing url' });
+      broadcast({ type: 'remote-open-url', url });
+      res.json({ ok: true });
+    });
+  }
 
   // 终端右键「在资源管理器中显示」：高亮选中目标文件或打开目标目录
   app.post(
@@ -2847,6 +2938,61 @@ async function startServer(options = {}) {
       })
     );
 
+    app.patch('/api/ssh/auto-forward', (req, res) => {
+      const enabled = ssh.setAutoForwardEnabled(req.body?.enabled !== false);
+      res.json({ ok: true, autoForwardEnabled: enabled });
+    });
+
+    app.post(
+      '/api/ssh/open-local-file',
+      asyncRoute(async (req, res) => {
+        const proxy = ssh.getActiveProxyTarget();
+        if (!proxy) return res.status(400).json({ ok: false, error: '当前未连接 SSH 远端' });
+        const relPath = asString(req.body?.path, 2000).trim();
+        if (!relPath) return res.status(400).json({ ok: false, error: '缺少文件路径' });
+        const safeName =
+          path.basename(relPath).replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') || 'remote-file';
+        const tempDir = path.join(os.tmpdir(), 'devatlas-remote-open', crypto.randomBytes(4).toString('hex'));
+        const dest = path.join(tempDir, safeName);
+        fs.mkdirSync(tempDir, { recursive: true });
+        try {
+          await new Promise((resolve, reject) => {
+            const rReq = http.request(
+              {
+                host: proxy.host,
+                port: proxy.port,
+                path: `/api/files/raw?path=${encodeURIComponent(relPath)}&download=1`,
+                method: 'GET',
+                headers: proxy.token ? { 'x-devatlas-token': proxy.token } : {},
+              },
+              (rRes) => {
+                if (rRes.statusCode !== 200) {
+                  rRes.resume();
+                  reject(new Error(`拉取远端文件失败 (HTTP ${rRes.statusCode})`));
+                  return;
+                }
+                const out = fs.createWriteStream(dest);
+                out.on('error', reject);
+                rRes.on('error', reject);
+                rRes.pipe(out);
+                out.on('finish', resolve);
+              }
+            );
+            rReq.on('error', reject);
+            rReq.end();
+          });
+          if (onOpenPath) await onOpenPath(dest);
+          else openWithOsDefault(dest, { isUrl: false });
+          res.json({ ok: true, localPath: dest, name: safeName });
+        } catch (error) {
+          try {
+            fs.rmSync(tempDir, { recursive: true, force: true });
+          } catch {}
+          res.status(500).json({ ok: false, error: error?.message || String(error) });
+        }
+      })
+    );
+
     app.get('/api/ssh/forwards', (req, res) => {
       res.json({ ok: true, forwards: ssh.listForwards() });
     });
@@ -3016,6 +3162,55 @@ async function startServer(options = {}) {
         }
       });
       remoteWs.on('message', (data, isBinary) => {
+        if (!isBinary) {
+          const text = data.toString();
+          try {
+            const msg = JSON.parse(text);
+            if (msg && msg.type === 'remote-open-url' && msg.url) {
+              // Deduplicate across multiple client WS sockets (App + TerminalViews)
+              const now = Date.now();
+              const dedupeKey = `${msg.url}`;
+              if (
+                !ssh._lastRemoteUrl ||
+                ssh._lastRemoteUrl.key !== dedupeKey ||
+                now - ssh._lastRemoteUrl.at > 1500
+              ) {
+                ssh._lastRemoteUrl = { key: dedupeKey, at: now };
+                ssh
+                  .resolveAndOpenRemoteUrl(msg.url, {
+                    openExternal: async (u) => {
+                      if (onOpenExternal) await onOpenExternal(u);
+                      else openWithOsDefault(u, { isUrl: true });
+                    },
+                  })
+                  .then((opened) => {
+                    broadcast({
+                      type: 'notice',
+                      level: 'info',
+                      message: opened.forwarded
+                        ? `已自动转发远端 :${opened.forwarded.remotePort} 并在本地浏览器打开 ${opened.openedUrl}`
+                        : `已在本地浏览器打开 ${opened.openedUrl}`,
+                    });
+                  })
+                  .catch(() => {});
+              }
+              return;
+            }
+            if (msg && msg.type === 'remote-ports-delta') {
+              const now = Date.now();
+              const sig = JSON.stringify({ a: msg.added || [], r: msg.removed || [] });
+              if (
+                !ssh._lastPortDelta ||
+                ssh._lastPortDelta.sig !== sig ||
+                now - ssh._lastPortDelta.at > 1500
+              ) {
+                ssh._lastPortDelta = { sig, at: now };
+                ssh.handleRemotePortsEvent(msg).catch(() => {});
+              }
+              return;
+            }
+          } catch {}
+        }
         if (ws.readyState === 1) {
           try {
             ws.send(isBinary ? data : data.toString());
@@ -3251,6 +3446,16 @@ async function startServer(options = {}) {
   boundUrl = `http://${HOST}:${boundPort}`;
   process.env.DEVATLAS_SERVER = boundUrl;
 
+  if (remoteMode) {
+    portWatcher = createPortWatcher({
+      excludePort: boundPort,
+      onChange: (delta) => {
+        broadcast({ type: 'remote-ports-delta', ...delta });
+      },
+    });
+    portWatcher.start();
+  }
+
   if (readyFile) {
     try {
       const payload = JSON.stringify({
@@ -3300,6 +3505,7 @@ async function startServer(options = {}) {
     flow?.stop();
     dispatcher?.stop();
     intake?.stop();
+    portWatcher?.stop();
     ssh?.stopAll();
     pty.shutdown();
     store.flushSave();
