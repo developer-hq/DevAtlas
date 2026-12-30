@@ -26,8 +26,10 @@ const SERVER = String(process.env.DEVATLAS_SERVER || 'http://127.0.0.1:5178').re
   /\/+$/,
   ''
 );
+const REMOTE_TOKEN = String(process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
 
 const ACTIONS = [
+  'sync-pipeline',
   'create-node',
   'update-node',
   'delete-node',
@@ -69,6 +71,7 @@ Environment:
   DEVATLAS_MASTER_APPROVAL  "required" while the human approval gate is active
 
 SuperAgent Dispatch actions (auto-dispatched when autoDispatch is ON):
+  sync-pipeline           {"nodes":[{"key":"design","title":"...","cwd":"","taskCard":{"why":"...","steps":"...","next":"..."}}],"edges":[{"source":"design","target":"impl"}],"dispatches":[{"key":"...","nodeKey":"design","goal":"...","prompt":"..."}]}
   dispatch-task           {"nodeId":"<id>","convId":"<optional>","freshWorker":false,"cliType":"claude","workerTitle":"Worker","goal":"Short goal","prompt":"Detailed instruction","acceptance":"How to verify","dependsOn":["<dispatchId>"],"autoReport":true,"timeoutMs":600000}
   dispatch-batch          {"autoReport":true,"tasks":[{"key":"api","nodeId":"<id>","goal":"...","prompt":"..."},{"key":"ui","nodeId":"<id>","dependsOn":["api"],"freshWorker":true,"prompt":"..."}]}
   steer-worker            {"convId":"<convId>","dispatchId":"<optional>","message":"Follow-up instruction or answer","wakeIfStopped":true}
@@ -116,6 +119,7 @@ function request(method, pathname, body) {
         method,
         headers: {
           'content-type': 'application/json',
+          ...(REMOTE_TOKEN ? { 'x-devatlas-token': REMOTE_TOKEN } : {}),
           ...(data ? { 'content-length': data.length } : {}),
         },
       },

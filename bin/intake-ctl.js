@@ -19,6 +19,7 @@ const http = require('http');
 const https = require('https');
 
 const SERVER = String(process.env.DEVATLAS_SERVER || 'http://127.0.0.1:5178').replace(/\/+$/, '');
+const REMOTE_TOKEN = String(process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
 const DEFAULT_INTAKE_ID = String(process.env.DEVATLAS_INTAKE_ID || process.env.DEVATLAS_CONV_ID || '').trim();
 
 const HELP = `DevAtlas Requirement Intake CLI (Tier 1: Grill-Me -> Master Router)
@@ -73,6 +74,7 @@ function request(method, pathname, body) {
         method,
         headers: {
           'content-type': 'application/json',
+          ...(REMOTE_TOKEN ? { 'x-devatlas-token': REMOTE_TOKEN } : {}),
           ...(data ? { 'content-length': data.length } : {}),
         },
       },

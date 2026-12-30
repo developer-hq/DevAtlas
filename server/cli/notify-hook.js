@@ -176,9 +176,13 @@ async function postNotification(serverUrl, body) {
   }, REQUEST_TIMEOUT_MS);
   if (typeof timer.unref === 'function') timer.unref();
   try {
+    const remoteToken = String(process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
     await fetch(`${serverUrl}${HOOK_ENDPOINT}`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        ...(remoteToken ? { 'x-devatlas-token': remoteToken } : {}),
+      },
       body: JSON.stringify(body),
       signal: controller.signal,
     });

@@ -166,9 +166,13 @@ async function fetchGuard(serverUrl, convId) {
   }, REQUEST_TIMEOUT_MS);
   if (typeof timer.unref === 'function') timer.unref();
   try {
+    const remoteToken = String(process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
     const response = await fetch(
       `${serverUrl}/api/flow/guard/${encodeURIComponent(convId)}`,
-      { signal: controller.signal }
+      {
+        headers: remoteToken ? { 'x-devatlas-token': remoteToken } : undefined,
+        signal: controller.signal,
+      }
     );
     if (!response || !response.ok) return null;
     const data = await response.json();

@@ -22,6 +22,7 @@
 
 const args = process.argv.slice(2);
 const SERVER = (process.env.DEVATLAS_SERVER || 'http://127.0.0.1:5178').replace(/\/$/, '');
+const REMOTE_TOKEN = String(process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
 const NODE_ID = process.env.DEVATLAS_NODE_ID || '';
 
 let global = false;
@@ -52,9 +53,12 @@ function usage(message) {
 }
 
 async function request(method, path, body) {
+  const headers = {};
+  if (body) headers['Content-Type'] = 'application/json';
+  if (REMOTE_TOKEN) headers['x-devatlas-token'] = REMOTE_TOKEN;
   const response = await fetch(`${SERVER}${path}`, {
     method,
-    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+    headers: Object.keys(headers).length ? headers : undefined,
     body: body ? JSON.stringify(body) : undefined,
   });
   const text = await response.text();

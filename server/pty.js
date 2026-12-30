@@ -441,6 +441,12 @@ function createManager({
     try {
       applySystemEnv(spec.env, { includePath: true });
     } catch {}
+    if (process.env.DEVATLAS_REMOTE_TOKEN) {
+      spec.env.DEVATLAS_REMOTE_TOKEN = process.env.DEVATLAS_REMOTE_TOKEN;
+    }
+    if (process.env.DEVATLAS_SERVER) {
+      spec.env.DEVATLAS_SERVER = process.env.DEVATLAS_SERVER;
+    }
     if (process.env.DEVATLAS_REMOTE_MODE === '1') {
       const browserShim = path.join(__dirname, '..', 'bin', 'remote-open-browser.js');
       try {
