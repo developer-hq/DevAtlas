@@ -856,8 +856,8 @@ async function startServer(options = {}) {
       return { ok: false, status: 400, error: '缺少工作区 id 或目录路径 root' };
     }
 
-    const wasRemote = Boolean(ssh && ssh.getActiveProxyTarget());
-    if (wasRemote) {
+    const hasSshSession = Boolean(ssh && ssh.getStatus()?.session);
+    if (hasSshSession) {
       ssh.disconnect();
     }
 

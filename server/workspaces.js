@@ -305,11 +305,12 @@ function readRegistry() {
     for (let i = 0; i < rawList.length; i += 1) {
       const entry = normalizeWorkspaceEntry(rawList[i], i);
       if (!entry) continue;
-      // Auto-prune vanished temporary test directories from Temp/tmp so they never pollute the switcher
+      // Auto-prune temporary test directories from OS Temp/tmp so they never pollute the user's switcher
+      const isIsolatedTestHome = /[\\/](?:temp|tmp)[\\/]devatlas-/i.test(getHomeDir());
       if (
+        !isIsolatedTestHome &&
         entry.kind !== 'ssh' &&
-        /[\\/](?:temp|tmp)[\\/]devatlas-/i.test(entry.root) &&
-        !isDir(entry.root)
+        /[\\/](?:temp|tmp)[\\/]devatlas-/i.test(entry.root)
       ) {
         continue;
       }

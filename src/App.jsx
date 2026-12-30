@@ -729,13 +729,36 @@ export default function App() {
 
   const quickSwitchWorkspace = useCallback(
     async (ws) => {
-      if (!ws || ws.active || ws.id === workspaceData.activeId) {
+      if (!ws) {
+        setWsPopoverOpen(false);
+        return;
+      }
+      const isCurrentId = Boolean(ws.active || ws.id === workspaceData.activeId);
+      const alreadyThere =
+        ws.kind === 'ssh'
+          ? isCurrentId && Boolean(sshStatus?.connected)
+          : isCurrentId && !sshStatus?.session;
+      if (alreadyThere) {
         setWsPopoverOpen(false);
         return;
       }
       setWsPopoverOpen(false);
+      if (ws.kind === 'ssh') {
+        notify(
+          isEnglishNow()
+            ? `Connecting to SSH ${ws.ssh?.host || ws.name}…`
+            : `正在连接 SSH 远端 ${ws.ssh?.host || ws.name}…`,
+          'info'
+        );
+      }
       try {
         const res = await api.activateWorkspace(ws.id, { stopRunning: false });
+        if (ws.kind === 'ssh' && res?.remote) {
+          setSshStatus((prev) => ({ ...prev, connected: true, session: res.remote }));
+          setExplorerOpen(true);
+        } else if (ws.kind !== 'ssh') {
+          setSshStatus((prev) => ({ ...prev, connected: false, session: null }));
+        }
         applyWorkspaceSwitch(res);
       } catch (err) {
         if (err && (err.status === 409 || err.data?.requiresConfirm)) {
@@ -743,6 +766,12 @@ export default function App() {
             runningCount: Number(err.data?.runningCount) || 1,
             retry: async () => {
               const res = await api.activateWorkspace(ws.id, { stopRunning: true });
+              if (ws.kind === 'ssh' && res?.remote) {
+                setSshStatus((prev) => ({ ...prev, connected: true, session: res.remote }));
+                setExplorerOpen(true);
+              } else if (ws.kind !== 'ssh') {
+                setSshStatus((prev) => ({ ...prev, connected: false, session: null }));
+              }
               applyWorkspaceSwitch(res);
             },
           });
@@ -754,7 +783,7 @@ export default function App() {
         }
       }
     },
-    [applyWorkspaceSwitch, notify, workspaceData.activeId]
+    [applyWorkspaceSwitch, notify, sshStatus?.connected, sshStatus?.session, workspaceData.activeId]
   );
 
   const quickOpenFolder = useCallback(async () => {

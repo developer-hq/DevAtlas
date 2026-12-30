@@ -862,8 +862,10 @@ print(json.dumps({"current": cur, "parent": parent, "roots": roots, "entries": e
           `printf '%s' ${shellQuote(pkgVersion)} > ${shellQuote(`${remoteDir}.next/.version`)}`,
           `rm -rf ${shellQuote(remoteDir)}`,
           `mv ${shellQuote(`${remoteDir}.next`)} ${shellQuote(remoteDir)}`,
-          // Clean up any legacy ~/.devatlas-server/1.x.x version directories so ~ stays clean
-          `for d in ${shellQuote(remoteBase)}/[0-9]*; do [ -d "$d" ] && rm -rf "$d"; done`,
+          // Clean up any legacy ~/.devatlas-server/1.x.x version directories so ~ stays clean.
+          // NOTE: use `if ... then ... fi` (never `[ -d "$d" ] && ...`), otherwise an empty glob
+          // makes the loop exit with code 1!
+          `(for d in ${shellQuote(remoteBase)}/[0-9]*; do if [ -d "$d" ]; then rm -rf "$d"; fi; done; true)`,
         ].join(' && ');
         const deployRes = await runSshCommand(target, deployCmd, {
           stdinBuffer: tarball,
