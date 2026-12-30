@@ -604,6 +604,7 @@ async function startServer(options = {}) {
     onTurnComplete: (payload) => {
       const convId = payload?.convId;
       if (isMasterConv(convId)) {
+        dispatcher?.onConvTurnComplete(convId, payload);
         intake?.onMasterIdle();
         return;
       }
@@ -653,6 +654,7 @@ async function startServer(options = {}) {
     notifications,
     timeline,
     broadcast,
+    onSettled: () => intake?.onDispatchSettled(),
   });
   master = createMasterController({ store, workdoc, flow, dispatcher, broadcast });
   intake = createIntakeController({
@@ -2084,6 +2086,7 @@ async function startServer(options = {}) {
       masterChat: store.getMasterChat(),
       approvals: master.listApprovals(),
       dispatches: dispatcher.listDispatches(),
+      queue: dispatcher.listQueue({ state: 'all' }),
     });
   });
 
@@ -2103,6 +2106,9 @@ async function startServer(options = {}) {
     }
     if (req.body?.autoReport !== undefined) {
       patch.autoReport = req.body.autoReport !== false;
+    }
+    if (req.body?.interruptOnReport !== undefined) {
+      patch.interruptOnReport = req.body.interruptOnReport !== false;
     }
     if (req.body?.title !== undefined) {
       const title = asString(req.body.title, 80).trim();
@@ -2156,6 +2162,45 @@ async function startServer(options = {}) {
     const output = dispatcher.getWorkerOutput(req.params.convId);
     if (!output) return res.status(404).json({ ok: false, error: '分控对话不存在' });
     res.json({ ok: true, worker: output });
+  });
+
+  // SuperAgent 主控持久化回报队列（Control-Plane Interrupt + Data-Plane Selective Pull）
+  app.get('/api/master/queue', (req, res) => {
+    const state = asString(req.query?.state, 32).trim() || 'unconsumed';
+    res.json({ ok: true, ...dispatcher.listQueue({ state }) });
+  });
+
+  app.post('/api/master/queue/notify', async (req, res) => {
+    const forceInterrupt = req.body?.forceInterrupt !== false;
+    const result = await dispatcher.notifyMasterQueueNow({ forceInterrupt });
+    res.json(result);
+  });
+
+  app.post('/api/master/queue/take-all', (req, res) => {
+    res.json(dispatcher.takeAllQueueItems());
+  });
+
+  app.post('/api/master/queue/clear', (req, res) => {
+    const items = dispatcher.clearResolvedQueue();
+    res.json({ ok: true, items, ...dispatcher.listQueue({ state: 'all' }) });
+  });
+
+  app.get('/api/master/queue/:ref', (req, res) => {
+    const found = dispatcher.peekQueueItem(req.params.ref);
+    if (!found) return res.status(404).json({ ok: false, error: '回报队列项不存在' });
+    res.json({ ok: true, ...found });
+  });
+
+  app.post('/api/master/queue/:ref/take', (req, res) => {
+    const result = dispatcher.takeQueueItem(req.params.ref);
+    if (!result) return res.status(404).json({ ok: false, error: '回报队列项不存在' });
+    res.json(result);
+  });
+
+  app.post('/api/master/queue/:ref/dismiss', (req, res) => {
+    const result = dispatcher.dismissQueueItem(req.params.ref, asString(req.body?.reason, 240));
+    if (!result) return res.status(404).json({ ok: false, error: '回报队列项不存在' });
+    res.json(result);
   });
 
   app.post('/api/master/actions', async (req, res) => {

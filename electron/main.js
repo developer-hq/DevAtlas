@@ -6,7 +6,7 @@ const path = require('path');
 const http = require('http');
 const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, clipboard, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } = require('electron');
 const { hydrateEnvironment } = require('./env');
 
 // Hydrate login-shell PATH & locale before starting the backend server
@@ -354,6 +354,25 @@ function buildAppMenu() {
 function registerIpcHandlers() {
   ipcMain.on('devatlas:get-version', (event) => {
     event.returnValue = app.getVersion();
+  });
+
+  ipcMain.handle('devatlas:read-clipboard', () => {
+    try {
+      const text = clipboard.readText() || '';
+      let imagePngBase64 = '';
+      try {
+        const img = clipboard.readImage();
+        if (img && !img.isEmpty()) {
+          const buf = img.toPNG();
+          if (buf && buf.length > 0 && buf.length <= 20 * 1024 * 1024) {
+            imagePngBase64 = buf.toString('base64');
+          }
+        }
+      } catch {}
+      return { ok: true, text, imagePngBase64 };
+    } catch (err) {
+      return { ok: false, text: '', imagePngBase64: '', error: err?.message || String(err) };
+    }
   });
 
   ipcMain.handle('devatlas:pick-directory', async (_event, opts = {}) => {

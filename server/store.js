@@ -57,6 +57,8 @@ const TIMELINE_TRIGGERS = ['user', 'a2a', 'master', 'session'];
 // ---------------- SuperAgent 主控自动派发任务（Router -> Worker） ----------------
 
 const MAX_DISPATCHES = 120;
+const MAX_DISPATCH_QUEUE = 120;
+const DISPATCH_QUEUE_STATES = ['pending', 'notified', 'claimed', 'dismissed'];
 const DISPATCH_STATUSES = [
   'waiting_deps',
   'queued',
@@ -159,8 +161,10 @@ function defaultMasterChat(existing = null, settingsOverride = null) {
     requireApproval: source?.requireApproval === true ? true : false,
     // SuperAgent 自动派发默认开启：主控可直接向分控 Worker 派发任务，无需每次手动点确认。
     autoDispatch: source?.autoDispatch === false ? false : true,
-    // SuperAgent 事件驱动自动回传：分控 Worker 完成/异常/需确认时自动向主控汇报摘要。
+    // SuperAgent 事件驱动自动回传：分控 Worker 完成/异常/需确认时写入回报队列并唤醒主控。
     autoReport: source?.autoReport === false ? false : true,
+    // SuperAgent 队列更新实时打断：主控忙碌时发送 ESC 礼貌中断并注入极简队列信号，由主控自主决定是否拉取。
+    interruptOnReport: source?.interruptOnReport === false ? false : true,
     createdAt: source?.createdAt || new Date().toISOString(),
     lastActiveAt: source?.lastActiveAt || null,
     startedAt: source?.startedAt || null,
@@ -502,6 +506,71 @@ function normalizeDispatches(rawList) {
   return capDispatches(result);
 }
 
+function normalizeDispatchQueueItem(raw, fallbackSeq = 1) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const dispatchId = typeof raw.dispatchId === 'string' ? raw.dispatchId.trim() : '';
+  if (!dispatchId) return null;
+  const id =
+    typeof raw.id === 'string' && raw.id.trim()
+      ? raw.id.trim()
+      : `q-${crypto.randomBytes(4).toString('hex')}`;
+  const rawSeq = Number(raw.seq);
+  const seq = Number.isFinite(rawSeq) && rawSeq > 0 ? Math.floor(rawSeq) : fallbackSeq;
+  const state = DISPATCH_QUEUE_STATES.includes(raw.state) ? raw.state : 'pending';
+  const priority = raw.priority === 'urgent' ? 'urgent' : 'normal';
+  return {
+    id,
+    seq,
+    dispatchId,
+    batchId: typeof raw.batchId === 'string' && raw.batchId.trim() ? raw.batchId.trim() : null,
+    key: typeof raw.key === 'string' && raw.key.trim() ? raw.key.trim().slice(0, 64) : null,
+    worker: clampText(raw.worker, 160),
+    targetNodeId: typeof raw.targetNodeId === 'string' ? raw.targetNodeId.trim() : '',
+    targetConvId: typeof raw.targetConvId === 'string' ? raw.targetConvId.trim() : '',
+    event: clampText(raw.event || 'completed', 40),
+    priority,
+    goal: clampText(raw.goal, 240),
+    oneLineSummary: clampText(raw.oneLineSummary, 280),
+    error: clampText(raw.error, 400),
+    resultFile: typeof raw.resultFile === 'string' ? raw.resultFile : '',
+    transcriptFile: typeof raw.transcriptFile === 'string' ? raw.transcriptFile : '',
+    state,
+    createdAt: normalizeIsoOrNull(raw.createdAt) || new Date().toISOString(),
+    updatedAt: normalizeIsoOrNull(raw.updatedAt) || normalizeIsoOrNull(raw.createdAt) || new Date().toISOString(),
+    notifiedAt: normalizeIsoOrNull(raw.notifiedAt),
+    claimedAt: normalizeIsoOrNull(raw.claimedAt),
+    dismissedAt: normalizeIsoOrNull(raw.dismissedAt),
+    dismissReason: clampText(raw.dismissReason, 240),
+  };
+}
+
+function capDispatchQueue(list) {
+  if (!Array.isArray(list)) return [];
+  const sorted = list
+    .slice()
+    .sort((a, b) => (Number(b.seq) || 0) - (Number(a.seq) || 0));
+  return sorted.length > MAX_DISPATCH_QUEUE ? sorted.slice(0, MAX_DISPATCH_QUEUE) : sorted;
+}
+
+function normalizeDispatchQueue(rawList) {
+  const source = Array.isArray(rawList) ? rawList : [];
+  const result = [];
+  let maxSeq = 0;
+  for (const raw of source) {
+    const candidate = Number(raw?.seq);
+    if (Number.isFinite(candidate) && candidate > maxSeq) maxSeq = Math.floor(candidate);
+  }
+  let nextSeq = maxSeq;
+  for (const raw of source) {
+    const fallback = ++nextSeq;
+    const item = normalizeDispatchQueueItem(raw, fallback);
+    if (!item) continue;
+    if (item.seq > nextSeq) nextSeq = item.seq;
+    result.push(item);
+  }
+  return capDispatchQueue(result);
+}
+
 function normalize(raw) {
   const rawObj = raw && typeof raw === 'object' ? raw : null;
   const projectRoot = getProjectRoot();
@@ -652,6 +721,7 @@ function normalize(raw) {
   }
   next.timelineRuns = normalizeTimelineRuns(next.timelineRuns, convIndex);
   next.dispatches = normalizeDispatches(next.dispatches);
+  next.dispatchQueue = normalizeDispatchQueue(next.dispatchQueue);
   next.convLinks = Array.isArray(next.convLinks)
     ? next.convLinks
         .filter(
@@ -1079,6 +1149,7 @@ function updateConversation(convId, patch) {
     'requireApproval',
     'autoDispatch',
     'autoReport',
+    'interruptOnReport',
     'stage',
     'deliveryMode',
     'activeHandoffId',
@@ -1087,7 +1158,12 @@ function updateConversation(convId, patch) {
     if (patch[key] !== undefined) {
       if (key === 'sessionId') {
         conv.sessionId = typeof patch.sessionId === 'string' ? patch.sessionId.trim() : '';
-      } else if (key === 'requireApproval' || key === 'autoDispatch' || key === 'autoReport') {
+      } else if (
+        key === 'requireApproval' ||
+        key === 'autoDispatch' ||
+        key === 'autoReport' ||
+        key === 'interruptOnReport'
+      ) {
         conv[key] = patch[key] !== false;
       } else if (key === 'stage') {
         if (INTAKE_STAGES.includes(patch[key])) conv.stage = patch[key];
@@ -1788,6 +1864,141 @@ function clearFinishedDispatches() {
   return current.dispatches;
 }
 
+// ---------------- SuperAgent 主控回报队列 CRUD（持久化邮箱） ----------------
+
+function listDispatchQueue() {
+  const current = get();
+  if (!Array.isArray(current.dispatchQueue)) current.dispatchQueue = [];
+  return current.dispatchQueue;
+}
+
+function nextDispatchQueueSeq() {
+  const list = listDispatchQueue();
+  let max = 0;
+  for (const item of list) {
+    const seq = Number(item?.seq);
+    if (Number.isFinite(seq) && seq > max) max = Math.floor(seq);
+  }
+  return max + 1;
+}
+
+function findDispatchQueueItem(ref) {
+  const raw = String(ref == null ? '' : ref).trim();
+  if (!raw) return null;
+  const list = listDispatchQueue();
+  const isUnconsumed = (item) => item && (item.state === 'pending' || item.state === 'notified');
+
+  // 1. 精确 id 匹配
+  const byId = list.find((item) => item && item.id === raw);
+  if (byId) return byId;
+
+  // 2. 序号匹配（支持 "#12" 或 "12"）
+  const seqMatch = raw.match(/^#?(\d+)$/);
+  if (seqMatch) {
+    const seqNum = Number(seqMatch[1]);
+    const bySeq = list.find((item) => item && Number(item.seq) === seqNum);
+    if (bySeq) return bySeq;
+  }
+
+  // 3. dispatchId 精确匹配（优先未消费项）
+  const byDispatchUnconsumed = list.find((item) => isUnconsumed(item) && item.dispatchId === raw);
+  if (byDispatchUnconsumed) return byDispatchUnconsumed;
+  const byDispatch = list.find((item) => item && item.dispatchId === raw);
+  if (byDispatch) return byDispatch;
+
+  // 4. key 或 dispatchId 前缀匹配（优先未消费项）
+  const lower = raw.toLowerCase();
+  const byKeyUnconsumed = list.find(
+    (item) =>
+      isUnconsumed(item) &&
+      ((item.key && item.key.toLowerCase() === lower) ||
+        (item.dispatchId && item.dispatchId.toLowerCase().startsWith(lower)))
+  );
+  if (byKeyUnconsumed) return byKeyUnconsumed;
+  return (
+    list.find(
+      (item) =>
+        item &&
+        ((item.key && item.key.toLowerCase() === lower) ||
+          (item.dispatchId && item.dispatchId.toLowerCase().startsWith(lower)))
+    ) || null
+  );
+}
+
+function enqueueDispatchQueueItem(data = {}) {
+  const current = get();
+  if (!Array.isArray(current.dispatchQueue)) current.dispatchQueue = [];
+  const dispatchId = String(data.dispatchId || '').trim();
+  if (!dispatchId) return null;
+
+  // 若同一 dispatchId 仍有未消费条目，则原地刷新并重新标为 pending，避免重复堆叠。
+  const existing = current.dispatchQueue.find(
+    (item) =>
+      item &&
+      item.dispatchId === dispatchId &&
+      (item.state === 'pending' || item.state === 'notified')
+  );
+  const now = new Date().toISOString();
+  if (existing) {
+    existing.event = clampText(data.event || existing.event, 40);
+    existing.priority = data.priority === 'urgent' ? 'urgent' : existing.priority || 'normal';
+    if (data.worker !== undefined) existing.worker = clampText(data.worker, 160);
+    if (data.goal !== undefined) existing.goal = clampText(data.goal, 240);
+    if (data.oneLineSummary !== undefined) existing.oneLineSummary = clampText(data.oneLineSummary, 280);
+    if (data.error !== undefined) existing.error = clampText(data.error, 400);
+    if (data.resultFile !== undefined) existing.resultFile = String(data.resultFile || '');
+    if (data.transcriptFile !== undefined) existing.transcriptFile = String(data.transcriptFile || '');
+    existing.state = 'pending';
+    existing.updatedAt = now;
+    saveSoon();
+    return existing;
+  }
+
+  const seq = nextDispatchQueueSeq();
+  const item = normalizeDispatchQueueItem(
+    {
+      ...data,
+      seq,
+      state: 'pending',
+      createdAt: now,
+      updatedAt: now,
+    },
+    seq
+  );
+  if (!item) return null;
+  current.dispatchQueue.unshift(item);
+  current.dispatchQueue = capDispatchQueue(current.dispatchQueue);
+  saveSoon();
+  return findDispatchQueueItem(item.id);
+}
+
+function updateDispatchQueueItem(id, patch = {}) {
+  const item = findDispatchQueueItem(id);
+  if (!item || !patch || typeof patch !== 'object') return null;
+  if (patch.state !== undefined && DISPATCH_QUEUE_STATES.includes(patch.state)) {
+    item.state = patch.state;
+  }
+  if (patch.notifiedAt !== undefined) item.notifiedAt = normalizeIsoOrNull(patch.notifiedAt);
+  if (patch.claimedAt !== undefined) item.claimedAt = normalizeIsoOrNull(patch.claimedAt);
+  if (patch.dismissedAt !== undefined) item.dismissedAt = normalizeIsoOrNull(patch.dismissedAt);
+  if (patch.dismissReason !== undefined) item.dismissReason = clampText(patch.dismissReason, 240);
+  if (patch.oneLineSummary !== undefined) item.oneLineSummary = clampText(patch.oneLineSummary, 280);
+  if (patch.error !== undefined) item.error = clampText(patch.error, 400);
+  item.updatedAt = new Date().toISOString();
+  saveSoon();
+  return item;
+}
+
+function clearResolvedDispatchQueue() {
+  const current = get();
+  const list = Array.isArray(current.dispatchQueue) ? current.dispatchQueue : [];
+  current.dispatchQueue = list.filter(
+    (item) => item && (item.state === 'pending' || item.state === 'notified')
+  );
+  saveSoon();
+  return current.dispatchQueue;
+}
+
 // ---------------- 入口 Agent（Intake）与需求递交队列 CRUD ----------------
 
 function listIntakeChats() {
@@ -1960,12 +2171,19 @@ module.exports = {
   updateTimelineRun,
   removeTimelineRunsForConv,
   MAX_DISPATCHES,
+  MAX_DISPATCH_QUEUE,
+  DISPATCH_QUEUE_STATES,
   DISPATCH_STATUSES,
   listDispatches,
   findDispatch,
   addDispatch,
   updateDispatch,
   clearFinishedDispatches,
+  listDispatchQueue,
+  findDispatchQueueItem,
+  enqueueDispatchQueueItem,
+  updateDispatchQueueItem,
+  clearResolvedDispatchQueue,
 };
 
 Object.defineProperties(module.exports, {

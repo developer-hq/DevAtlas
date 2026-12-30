@@ -235,11 +235,28 @@ function copyText(text) {
   return Promise.resolve(fallbackCopy(text));
 }
 
-function readClipboard() {
+async function readClipboard() {
+  if (typeof window !== 'undefined' && window.devatlasDesktop?.readClipboard) {
+    try {
+      const res = await window.devatlasDesktop.readClipboard();
+      if (res && typeof res.text === 'string' && res.text.length > 0) return res.text;
+    } catch {}
+  }
   if (navigator.clipboard?.readText) {
     return navigator.clipboard.readText().catch(() => '');
   }
-  return Promise.resolve('');
+  return '';
+}
+
+function base64PngToFile(base64) {
+  try {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) bytes[i] = bin.charCodeAt(i);
+    return new File([bytes], `clipboard-${Date.now()}.png`, { type: 'image/png' });
+  } catch {
+    return null;
+  }
 }
 
 const TerminalView = React.forwardRef(function TerminalView(
@@ -270,6 +287,7 @@ const TerminalView = React.forwardRef(function TerminalView(
   const hoveredLinkRef = useRef('');
   const openLinkRef = useRef(null);
   const revealLinkRef = useRef(null);
+  const pasteFromClipboardRef = useRef(null);
 
   const allowImages = cliType !== 'shell';
   const canInsertImages = allowImages && live && !disabled;
@@ -687,10 +705,46 @@ const TerminalView = React.forwardRef(function TerminalView(
       term.onResize(updateScrollbar),
     ];
     let pasteHandled = false;
+    let lastPasteAt = 0;
+    const markPasted = () => {
+      const now = Date.now();
+      if (now - lastPasteAt < 180) return false;
+      lastPasteAt = now;
+      return true;
+    };
 
-    // 键盘触发粘贴时（原生 paste 未到达的兜底）：优先从系统剪贴板读取图片，
-    // 没有图片再退回纯文本粘贴。Windows / macOS / Linux 均可工作。
-    const pasteFromClipboard = () => {
+    // 统一剪贴板粘贴：优先使用 Electron 原生 clipboard（绕过 HTTP 权限与手势过期问题），
+    // 再退回浏览器 Clipboard API；有截图/图片时优先按图片插入，否则按纯文本粘贴。
+    const pasteFromClipboard = async () => {
+      if (typeof window !== 'undefined' && window.devatlasDesktop?.readClipboard) {
+        try {
+          const res = await window.devatlasDesktop.readClipboard();
+          if (res?.ok) {
+            if (allowImagesRef.current && res.imagePngBase64 && !res.text) {
+              const file = base64PngToFile(res.imagePngBase64);
+              if (file && markPasted()) {
+                const handled = await handleImageFilesRef.current?.([file]);
+                if (handled) return true;
+              }
+            }
+            if (res.text) {
+              if (!markPasted()) return true;
+              term.focus();
+              term.paste(res.text);
+              return true;
+            }
+            if (allowImagesRef.current && res.imagePngBase64) {
+              const file = base64PngToFile(res.imagePngBase64);
+              if (file && markPasted()) {
+                const handled = await handleImageFilesRef.current?.([file]);
+                if (handled) return true;
+              }
+            }
+            return false;
+          }
+        } catch {}
+      }
+
       const tryImages = async () => {
         if (!allowImagesRef.current || !navigator.clipboard?.read) return false;
         let items = [];
@@ -711,6 +765,7 @@ const TerminalView = React.forwardRef(function TerminalView(
             const file = new File([blob], `clipboard-${Date.now()}.${ext}`, {
               type: imageType || blob.type || 'image/png',
             });
+            if (!markPasted()) return true;
             const handled = await handleImageFilesRef.current?.([file]);
             if (handled) return true;
           } catch {
@@ -720,13 +775,17 @@ const TerminalView = React.forwardRef(function TerminalView(
         return false;
       };
 
-      tryImages().then((foundImage) => {
-        if (foundImage) return;
-        readClipboard().then((text) => {
-          if (text) term.paste(text);
-        });
-      });
+      const foundImage = await tryImages();
+      if (foundImage) return true;
+      const text = await readClipboard();
+      if (text && markPasted()) {
+        term.focus();
+        term.paste(text);
+        return true;
+      }
+      return false;
     };
+    pasteFromClipboardRef.current = pasteFromClipboard;
 
     term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown' || event.altKey) return true;
@@ -745,9 +804,15 @@ const TerminalView = React.forwardRef(function TerminalView(
       const pasteShortcut =
         (mod && key === 'v') || (!IS_MAC && event.ctrlKey && event.shiftKey && key === 'v');
       if (pasteShortcut) {
-        // Let the browser produce its native paste event; xterm must not turn
-        // Ctrl+V into a literal ^V. If no paste event arrives, read the
-        // clipboard ourselves as a fallback (images first, then text).
+        // Electron 桌面版直接同步调用主进程 clipboard，100% 不受权限/菜单吞键/手势过期影响。
+        if (typeof window !== 'undefined' && window.devatlasDesktop?.readClipboard) {
+          pasteHandled = true;
+          event.preventDefault();
+          event.stopPropagation();
+          pasteFromClipboard();
+          return false;
+        }
+        // 浏览器模式：放行原生 paste 事件，120ms 未触发时走 Clipboard API 兜底。
         pasteHandled = false;
         window.setTimeout(() => {
           if (pasteHandled) return;
@@ -781,6 +846,7 @@ const TerminalView = React.forwardRef(function TerminalView(
           pasteHandled = true;
           event.preventDefault();
           event.stopPropagation();
+          if (!markPasted()) return;
           handleImageFilesRef.current?.(imageFiles);
           return;
         }
@@ -791,10 +857,13 @@ const TerminalView = React.forwardRef(function TerminalView(
       pasteHandled = true;
       event.preventDefault();
       event.stopPropagation();
+      if (!markPasted()) return;
       term.focus();
       term.paste(text);
     };
     host.addEventListener('paste', onPaste, true);
+    const stageEl = stageRef.current;
+    if (stageEl && stageEl !== host) stageEl.addEventListener('paste', onPaste, true);
     term.write(
       `\x1b[38;5;244m${getLang() === 'en' ? 'Connecting to terminal…' : '正在连接终端…'}\x1b[0m`,
     );
@@ -915,6 +984,8 @@ const TerminalView = React.forwardRef(function TerminalView(
       dataDisposable.dispose();
       scrollDisposables.forEach((item) => item.dispose());
       host.removeEventListener('paste', onPaste, true);
+      if (stageEl && stageEl !== host) stageEl.removeEventListener('paste', onPaste, true);
+      pasteFromClipboardRef.current = null;
       window.removeEventListener('keydown', syncLinkMod);
       window.removeEventListener('keyup', syncLinkMod);
       window.removeEventListener('blur', clearLinkMod);
@@ -1319,12 +1390,16 @@ const TerminalView = React.forwardRef(function TerminalView(
             className="terminal-ctx-item"
             onClick={() => {
               setCtxMenu(null);
-              readClipboard().then((text) => {
-                if (text) {
-                  termRef.current?.focus();
-                  termRef.current?.paste(text);
-                }
-              });
+              if (pasteFromClipboardRef.current) {
+                pasteFromClipboardRef.current();
+              } else {
+                readClipboard().then((text) => {
+                  if (text) {
+                    termRef.current?.focus();
+                    termRef.current?.paste(text);
+                  }
+                });
+              }
             }}
           >
             <span>📋 {t('terminal.ctx.paste')}</span>

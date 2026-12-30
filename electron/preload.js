@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('devatlasDesktop', {
     return (file && typeof file.path === 'string' ? file.path : '') || '';
   },
   startFileDrag: (opts = {}) => ipcRenderer.invoke('devatlas:start-file-drag', opts || {}),
+  readClipboard: () => ipcRenderer.invoke('devatlas:read-clipboard'),
   setTitle: (title) => {
     if (typeof title === 'string' && title.trim()) {
       ipcRenderer.send('devatlas:set-title', title.trim());

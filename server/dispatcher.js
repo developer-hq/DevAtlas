@@ -28,7 +28,10 @@ const MAX_TIMEOUT_MS = 30 * 60 * 1000;
 const READY_TIMEOUT_MS = 20000;
 const READY_POLL_MS = 80;
 const WATCHDOG_INTERVAL_MS = 3000;
-const MASTER_COALESCE_MS = 250;
+const MASTER_COALESCE_MS = 500;
+const INTERRUPT_SETTLE_MS = 450;
+const INTERRUPT_COOLDOWN_MS = 3000;
+const TAKE_GRACE_MS = 2000;
 const MIN_TURN_AGE_MS = 250;
 const MAX_BATCH_SIZE = 20;
 
@@ -87,9 +90,13 @@ function createDispatcher(options = {}) {
     notifications = null,
     timeline = null,
     broadcast = null,
+    onSettled = null,
     watchdogIntervalMs = WATCHDOG_INTERVAL_MS,
     readyTimeoutMs = READY_TIMEOUT_MS,
     masterFlushDelayMs = MASTER_COALESCE_MS,
+    interruptSettleMs = INTERRUPT_SETTLE_MS,
+    interruptCooldownMs = INTERRUPT_COOLDOWN_MS,
+    takeGraceMs = TAKE_GRACE_MS,
     minTurnAgeMs = MIN_TURN_AGE_MS,
   } = options || {};
 
@@ -121,12 +128,23 @@ function createDispatcher(options = {}) {
 
   const MASTER_CONV_ID = storeRef.MASTER_CONV_ID || 'master-chat';
 
-  // 运行态内存表（持久化真源在 store.dispatches 与 data/dispatches/*.json）
-  const activeByConv = new Map(); // convId -> { dispatchId, startedAt, injectedAt, timer }
+  // 运行态内存表（持久化真源在 store.dispatches / store.dispatchQueue 与 data/dispatches/*.json）
+  const activeByConv = new Map(); // convId -> { dispatchId, startedAt, injectedAt, timer, idleCheckTimer }
   const queuesByConv = new Map(); // convId -> dispatchId[]
-  const masterInbox = []; // [{ dispatchId, event, text, createdAt }]
+  const fallbackQueue = []; // 仅供不带 storeRef.listDispatchQueue 的轻量单元测试兜底
+  let fallbackSeq = 0;
   let masterFlushTimer = null;
   let watchdogTimer = null;
+  let notifyingMaster = false;
+  let lastInterruptAt = 0;
+  let lastTakeAt = 0;
+
+  function notifySettled() {
+    if (typeof onSettled !== 'function') return;
+    try {
+      onSettled();
+    } catch {}
+  }
 
   // ---------------- 工具函数 ----------------
 
@@ -1077,6 +1095,7 @@ function createDispatcher(options = {}) {
     if (!active) return false;
     if (dispatchId && active.dispatchId !== dispatchId) return false;
     if (active.timer) clearTimeout(active.timer);
+    if (active.idleCheckTimer) clearTimeout(active.idleCheckTimer);
     activeByConv.delete(convId);
     return true;
   }
@@ -1126,6 +1145,7 @@ function createDispatcher(options = {}) {
       status === 'timed_out' ? 'dispatch-timeout' : 'dispatch-failed'
     );
     enqueueMasterReport(updated || dispatch, status);
+    notifySettled();
     if (convId) schedulePump(convId, 500);
   }
 
@@ -1192,11 +1212,129 @@ function createDispatcher(options = {}) {
     }
 
     enqueueMasterReport(updated || dispatch, nextStatus);
+    notifySettled();
     if (convId) schedulePump(convId, 500);
     return updated;
   }
 
-  // ---------------- 主控收件箱（事件驱动合并回传 Router） ----------------
+  // ---------------- 主控持久化回报队列（DeepSeek SuperAgent：控制面实时打断 + 数据面按需拉取） ----------------
+
+  function readQueueAll() {
+    try {
+      if (typeof storeRef.listDispatchQueue === 'function') {
+        return storeRef.listDispatchQueue() || [];
+      }
+    } catch {}
+    return fallbackQueue;
+  }
+
+  function findQueueEntry(ref) {
+    const raw = asId(ref);
+    if (!raw) return null;
+    try {
+      if (typeof storeRef.findDispatchQueueItem === 'function') {
+        return storeRef.findDispatchQueueItem(raw);
+      }
+    } catch {}
+    const isUnconsumed = (item) => item && (item.state === 'pending' || item.state === 'notified');
+    const byId = fallbackQueue.find((item) => item && item.id === raw);
+    if (byId) return byId;
+    const seqMatch = raw.match(/^#?(\d+)$/);
+    if (seqMatch) {
+      const seqNum = Number(seqMatch[1]);
+      const bySeq = fallbackQueue.find((item) => item && Number(item.seq) === seqNum);
+      if (bySeq) return bySeq;
+    }
+    const lower = raw.toLowerCase();
+    return (
+      fallbackQueue.find((item) => isUnconsumed(item) && item.dispatchId === raw) ||
+      fallbackQueue.find((item) => item && item.dispatchId === raw) ||
+      fallbackQueue.find(
+        (item) =>
+          isUnconsumed(item) &&
+          ((item.key && item.key.toLowerCase() === lower) ||
+            (item.dispatchId && item.dispatchId.toLowerCase().startsWith(lower)))
+      ) ||
+      fallbackQueue.find(
+        (item) =>
+          item &&
+          ((item.key && item.key.toLowerCase() === lower) ||
+            (item.dispatchId && item.dispatchId.toLowerCase().startsWith(lower)))
+      ) ||
+      null
+    );
+  }
+
+  function upsertQueueEntry(data) {
+    try {
+      if (typeof storeRef.enqueueDispatchQueueItem === 'function') {
+        return storeRef.enqueueDispatchQueueItem(data);
+      }
+    } catch {}
+    const existing = fallbackQueue.find(
+      (item) =>
+        item &&
+        item.dispatchId === data.dispatchId &&
+        (item.state === 'pending' || item.state === 'notified')
+    );
+    const now = nowIso();
+    if (existing) {
+      Object.assign(existing, data, { state: 'pending', updatedAt: now });
+      return existing;
+    }
+    const item = {
+      id: `q-${crypto.randomBytes(4).toString('hex')}`,
+      seq: ++fallbackSeq,
+      ...data,
+      state: 'pending',
+      createdAt: now,
+      updatedAt: now,
+      notifiedAt: null,
+      claimedAt: null,
+      dismissedAt: null,
+      dismissReason: '',
+    };
+    fallbackQueue.unshift(item);
+    return item;
+  }
+
+  function patchQueueEntry(id, patch) {
+    try {
+      if (typeof storeRef.updateDispatchQueueItem === 'function') {
+        return storeRef.updateDispatchQueueItem(id, patch);
+      }
+    } catch {}
+    const item = findQueueEntry(id);
+    if (!item) return null;
+    Object.assign(item, patch, { updatedAt: nowIso() });
+    return item;
+  }
+
+  function broadcastQueue({ withState = false } = {}) {
+    if (withState) {
+      try {
+        safeBroadcast({ type: 'state', state: storeRef.get() });
+      } catch {}
+    }
+    safeBroadcast({
+      type: 'master-queue',
+      queue: readQueueAll(),
+    });
+  }
+
+  function pendingQueueItems() {
+    return readQueueAll()
+      .filter((item) => item && item.state === 'pending')
+      .slice()
+      .sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+  }
+
+  function unconsumedQueueItems() {
+    return readQueueAll()
+      .filter((item) => item && (item.state === 'pending' || item.state === 'notified'))
+      .slice()
+      .sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+  }
 
   function shouldAutoReport(dispatch) {
     if (!dispatch || dispatch.autoReport === false) return false;
@@ -1207,24 +1345,23 @@ function createDispatcher(options = {}) {
     return true;
   }
 
-  function formatSingleReport(dispatch, event) {
+  function shouldInterruptOnReport() {
+    try {
+      const masterChat = storeRef.getMasterChat ? storeRef.getMasterChat() : null;
+      if (masterChat && masterChat.interruptOnReport === false) return false;
+    } catch {}
+    return true;
+  }
+
+  function formatQueueSignalLine(entry, { isNew = true } = {}) {
     const en = isEnglish();
-    const label = dispatch.key || dispatch.id.slice(0, 8);
-    const workerRef = `${dispatch.targetNodeTitle || dispatch.targetNodeId}/${
-      dispatch.targetConvTitle || dispatch.targetConvId
-    } (${dispatch.targetCliType})`;
+    const label = entry.key || String(entry.dispatchId || '').slice(0, 8);
+    const shortId = String(entry.dispatchId || '').slice(0, 8);
+    const oneLine = makeSnippet(entry.oneLineSummary || entry.error || entry.goal || '', 110);
     if (en) {
-      const lines = [
-        `- [${event.toUpperCase()}] dispatch=${dispatch.id} (${label}) · worker=${workerRef}`,
-      ];
-      if (dispatch.goal) lines.push(`  goal: ${dispatch.goal}`);
-      if (dispatch.summarySnippet) lines.push(`  summary: ${dispatch.summarySnippet}`);
-      if (dispatch.error) lines.push(`  error: ${dispatch.error}`);
-      if (dispatch.resultFile) lines.push(`  detail_file: ${dispatch.resultFile}`);
-      if (event === 'awaiting_human') {
-        lines.push(`  hint: Use steer-worker or ask the human to resolve this worker's question.`);
-      }
-      return lines.join('\n');
+      const tag = String(entry.event || 'completed').toUpperCase();
+      const suffix = isNew ? '' : ' (previously queued)';
+      return `- #${entry.seq} [${tag}] dispatch=${shortId} (${label}) · ${entry.worker}${oneLine ? ` — ${oneLine}` : ''}${suffix}`;
     }
     const statusZh =
       {
@@ -1233,34 +1370,85 @@ function createDispatcher(options = {}) {
         failed: '失败',
         timed_out: '超时',
         blocked: '已阻塞',
-      }[event] || event;
-    const lines = [
-      `- [${statusZh}] dispatch=${dispatch.id}（${label}）· 分控=${workerRef}`,
-    ];
-    if (dispatch.goal) lines.push(`  目标：${dispatch.goal}`);
-    if (dispatch.summarySnippet) lines.push(`  摘要：${dispatch.summarySnippet}`);
-    if (dispatch.error) lines.push(`  错误：${dispatch.error}`);
-    if (dispatch.resultFile) lines.push(`  完整详情文件：${dispatch.resultFile}`);
-    if (event === 'awaiting_human') {
-      lines.push('  提示：可用 steer-worker 直接回复该分控，或汇总问题请人类拍板。');
+        interrupted: '已中断',
+      }[entry.event] || entry.event;
+    const suffix = isNew ? '' : '（此前未消费）';
+    return `- #${entry.seq} [${statusZh}] dispatch=${shortId}（${label}）· ${entry.worker}${oneLine ? ` — ${oneLine}` : ''}${suffix}`;
+  }
+
+  function buildQueueNotificationMessage(newItems, allUnconsumed, { interrupted = false } = {}) {
+    const en = isEnglish();
+    const newIds = new Set(newItems.map((i) => i.id));
+    const displayItems = [
+      ...newItems,
+      ...allUnconsumed.filter((i) => !newIds.has(i.id)),
+    ].slice(0, 10);
+    const extra = Math.max(0, allUnconsumed.length - displayItems.length);
+
+    if (en) {
+      const tag = interrupted ? '[DevAtlas-Queue-Interrupt]' : '[DevAtlas-Queue-Update]';
+      const lines = [
+        `${tag} Worker result queue updated (+${newItems.length} new · ${allUnconsumed.length} unconsumed total):`,
+        ...displayItems.map((item) => formatQueueSignalLine(item, { isNew: newIds.has(item.id) })),
+      ];
+      if (extra > 0) lines.push(`- ... and ${extra} more item(s) in queue.`);
+      lines.push(
+        'Queue is Pull-on-Demand — YOU decide whether to fetch a result now, ignore it, or continue your current work:'
+      );
+      lines.push('- Pull & claim full result: `master-ctl.js queue take <seq|dispatchId|key>` (or `queue take --all`)');
+      lines.push('- Skip/archive without reading: `master-ctl.js queue dismiss <seq|dispatchId|key>`');
+      lines.push('- Inspect queue anytime: `master-ctl.js queue list`');
+      return lines.join('\n');
     }
+
+    const tag = interrupted ? '[DevAtlas-Queue-Interrupt]' : '[DevAtlas-Queue-Update]';
+    const lines = [
+      `${tag} 分控回报队列已更新（新增 ${newItems.length} 条 · 当前共 ${allUnconsumed.length} 条待消费）：`,
+      ...displayItems.map((item) => formatQueueSignalLine(item, { isNew: newIds.has(item.id) })),
+    ];
+    if (extra > 0) lines.push(`- …… 队列中还有 ${extra} 条待消费项。`);
+    lines.push(
+      '队列采用「按需拉取」机制，由你自主决定现在是否消费某条结果、忽略无关项，或继续刚才的工作：'
+    );
+    lines.push('- 拉取并签收单条完整产出：`master-ctl.js queue take <序号|dispatchId|key>`（或 `queue take --all`）');
+    lines.push('- 暂不需要/跳过某条：`master-ctl.js queue dismiss <序号|dispatchId|key>`');
+    lines.push('- 随时查看队列：`master-ctl.js queue list`');
     return lines.join('\n');
   }
 
   function enqueueMasterReport(dispatch, event) {
-    if (!dispatch || !shouldAutoReport(dispatch)) return false;
-    // 同一个 dispatchId 在收件箱中去重，保留最新状态
-    const existingIdx = masterInbox.findIndex((item) => item.dispatchId === dispatch.id);
-    const entry = {
-      dispatchId: dispatch.id,
-      event: String(event || dispatch.status),
-      text: formatSingleReport(dispatch, String(event || dispatch.status)),
-      createdAt: Date.now(),
-    };
-    if (existingIdx >= 0) masterInbox[existingIdx] = entry;
-    else masterInbox.push(entry);
+    if (!dispatch || !dispatch.id) return false;
+    const evt = String(event || dispatch.status || 'completed');
+    const workerRef = `${dispatch.targetNodeTitle || dispatch.targetNodeId}/${
+      dispatch.targetConvTitle || dispatch.targetConvId
+    } (${dispatch.targetCliType || 'agy'})`;
+    const priority = ['failed', 'timed_out', 'awaiting_human', 'interrupted'].includes(evt)
+      ? 'urgent'
+      : 'normal';
 
-    scheduleMasterFlush(masterFlushDelayMs);
+    const entry = upsertQueueEntry({
+      dispatchId: dispatch.id,
+      batchId: dispatch.batchId || null,
+      key: dispatch.key || null,
+      worker: workerRef,
+      targetNodeId: dispatch.targetNodeId || '',
+      targetConvId: dispatch.targetConvId || '',
+      event: evt,
+      priority,
+      goal: dispatch.goal || '',
+      oneLineSummary: dispatch.summarySnippet || dispatch.error || dispatch.goal || '',
+      error: dispatch.error || '',
+      resultFile: dispatch.resultFile || '',
+      transcriptFile: dispatch.transcriptFile || '',
+    });
+    if (!entry) return false;
+
+    saveStore();
+    broadcastQueue({ withState: true });
+
+    if (shouldAutoReport(dispatch)) {
+      scheduleMasterFlush(masterFlushDelayMs);
+    }
     return true;
   }
 
@@ -1268,47 +1456,231 @@ function createDispatcher(options = {}) {
     if (masterFlushTimer) clearTimeout(masterFlushTimer);
     masterFlushTimer = setTimeout(() => {
       masterFlushTimer = null;
-      flushMasterInbox();
+      flushMasterInbox().catch((error) => {
+        console.error('[dispatcher] flushMasterInbox failed:', error.message);
+      });
     }, Math.max(0, Number(delayMs) || 0));
     if (typeof masterFlushTimer.unref === 'function') masterFlushTimer.unref();
   }
 
-  function flushMasterInbox() {
-    if (!masterInbox.length) return false;
-    const masterStatus = safeStatusOf(MASTER_CONV_ID);
-    // 只有主控存活且处于空闲等待输入态（waiting）时才安全投递，绝不打断主控正在输出。
-    if (masterStatus !== 'waiting') return false;
+  async function waitForInterruptSettle(ms) {
+    const budget = Math.max(0, Number(ms) || 0);
+    if (budget <= 0) return;
+    const deadline = Date.now() + budget;
+    while (Date.now() < deadline) {
+      if (safeStatusOf(MASTER_CONV_ID) === 'waiting') return;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+  }
+
+  async function flushMasterInbox({ force = false, allowInterrupt = null } = {}) {
+    if (notifyingMaster) return false;
+    const pending = pendingQueueItems();
+    const allUnconsumed = unconsumedQueueItems();
+    const targets = force ? (pending.length ? pending : allUnconsumed) : pending;
+    if (!targets.length) return false;
 
     const foundMaster = storeRef.findConversation ? storeRef.findConversation(MASTER_CONV_ID) : null;
     if (!foundMaster || !foundMaster.conv || isShellConv(foundMaster.conv)) return false;
 
-    const batch = masterInbox.splice(0, masterInbox.length);
-    const en = isEnglish();
-    const header = en
-      ? `[DevAtlas-Dispatch-Report] ${batch.length} worker update(s) received:`
-      : `[DevAtlas-Dispatch-Report] 收到 ${batch.length} 条分控任务回传：`;
-    const footer = en
-      ? 'Inspect full output on demand via `master-ctl.js dispatch-detail <id>` or read the detail_file. Decide whether to dispatch follow-up tasks, steer a worker, or summarize progress to the user.'
-      : '如需完整输出可运行 `master-ctl.js dispatch-detail <id>` 或直接读取 detail_file。请据此决定是否继续派发后续任务、用 steer-worker 追问分控，或向人类汇报阶段成果。';
+    notifyingMaster = true;
+    try {
+      let masterStatus = safeStatusOf(MASTER_CONV_ID);
+      let didInterrupt = false;
 
-    const message = [header, ...batch.map((item) => item.text), footer].join('\n');
-    const provider = providerFor(foundMaster.conv);
-    const sent = injectInputSteps(MASTER_CONV_ID, provider, message, () => true);
-    if (!sent) {
-      // 投递失败放回队列等待下次重试
-      masterInbox.unshift(...batch);
-      return false;
+      if (!LIVE_PTY.includes(masterStatus)) {
+        // 主控未启动时自动拉起以接收队列信号（仅在 force 或已启用 autoReport 时）
+        try {
+          ptyRef.start(MASTER_CONV_ID);
+          const ready = await waitForReady(MASTER_CONV_ID, readyTimeoutMs, { afterStart: true });
+          masterStatus = safeStatusOf(MASTER_CONV_ID);
+          if (TERMINAL_GONE.includes(ready) || ready === 'not-ready' || !LIVE_PTY.includes(masterStatus)) {
+            return false;
+          }
+        } catch {
+          return false;
+        }
+      }
+
+      if (masterStatus === 'running' || masterStatus === 'starting') {
+        const canInterrupt =
+          allowInterrupt !== null ? Boolean(allowInterrupt) : shouldInterruptOnReport();
+        if (!canInterrupt) return false;
+
+        const now = Date.now();
+        // 防抖保护：主控刚执行 queue take 后短窗口内，或距上次打断不足冷却期时，延迟合并打断
+        const takeWait = lastTakeAt ? Math.max(0, takeGraceMs - (now - lastTakeAt)) : 0;
+        const coolWait =
+          !force && lastInterruptAt
+            ? Math.max(0, interruptCooldownMs - (now - lastInterruptAt))
+            : 0;
+        const deferMs = Math.max(takeWait, coolWait);
+        if (deferMs > 0) {
+          scheduleMasterFlush(deferMs + 60);
+          return false;
+        }
+
+        // 礼貌中断主控当前生成轮（ESC 不杀进程、不丢上下文）
+        try {
+          ptyRef.input(MASTER_CONV_ID, '\x1b');
+          didInterrupt = true;
+          lastInterruptAt = Date.now();
+        } catch {
+          return false;
+        }
+        await waitForInterruptSettle(interruptSettleMs);
+      }
+
+      // 经过等待后重新拉取最新未消费集合，将窗口内新入队的项一并合并通知
+      const latestPending = pendingQueueItems();
+      const latestUnconsumed = unconsumedQueueItems();
+      const batch = force
+        ? latestPending.length
+          ? latestPending
+          : latestUnconsumed
+        : latestPending;
+      if (!batch.length) return false;
+
+      const message = buildQueueNotificationMessage(batch, latestUnconsumed, {
+        interrupted: didInterrupt,
+      });
+      const provider = providerFor(foundMaster.conv);
+      const sent = injectInputSteps(MASTER_CONV_ID, provider, message, () => true);
+      if (!sent) return false;
+
+      const now = nowIso();
+      for (const item of batch) {
+        if (item.state === 'pending') {
+          patchQueueEntry(item.id, { state: 'notified', notifiedAt: now });
+        } else {
+          patchQueueEntry(item.id, { notifiedAt: now });
+        }
+        storeRef.updateDispatch(item.dispatchId, { reportedAt: now });
+        const fresh = findDispatch(item.dispatchId);
+        if (fresh) writeSpillRecord(fresh);
+      }
+      saveStore();
+      broadcastQueue({ withState: true });
+      broadcastDispatches({ withState: false });
+      return true;
+    } finally {
+      notifyingMaster = false;
     }
+  }
 
+  function listQueue({ state = 'unconsumed' } = {}) {
+    const all = readQueueAll();
+    const filter = String(state || 'unconsumed').trim().toLowerCase();
+    let items = all;
+    if (filter === 'unconsumed' || filter === 'open' || filter === 'active') {
+      items = all.filter((i) => i && (i.state === 'pending' || i.state === 'notified'));
+    } else if (['pending', 'notified', 'claimed', 'dismissed'].includes(filter)) {
+      items = all.filter((i) => i && i.state === filter);
+    }
+    const ordered = items.slice().sort((a, b) => (Number(a.seq) || 0) - (Number(b.seq) || 0));
+    const pendingCount = all.filter((i) => i && i.state === 'pending').length;
+    const notifiedCount = all.filter((i) => i && i.state === 'notified').length;
+    return {
+      counts: {
+        total: all.length,
+        pending: pendingCount,
+        notified: notifiedCount,
+        unconsumed: pendingCount + notifiedCount,
+        claimed: all.filter((i) => i && i.state === 'claimed').length,
+        dismissed: all.filter((i) => i && i.state === 'dismissed').length,
+      },
+      items: ordered,
+    };
+  }
+
+  function peekQueueItem(ref) {
+    const item = findQueueEntry(ref);
+    if (!item) return null;
+    const dispatch = findDispatch(item.dispatchId);
+    return {
+      item,
+      dispatch: dispatch || null,
+    };
+  }
+
+  function takeQueueItem(ref) {
+    const item = findQueueEntry(ref);
+    if (!item) return null;
+    lastTakeAt = Date.now();
     const now = nowIso();
-    for (const item of batch) {
-      storeRef.updateDispatch(item.dispatchId, { reportedAt: now });
-      const fresh = findDispatch(item.dispatchId);
-      if (fresh) writeSpillRecord(fresh);
-    }
+    const updated =
+      item.state === 'claimed'
+        ? item
+        : patchQueueEntry(item.id, { state: 'claimed', claimedAt: now });
+    const detail = getDispatchDetail(item.dispatchId);
     saveStore();
-    broadcastDispatches({ withState: false });
-    return true;
+    broadcastQueue({ withState: true });
+    return {
+      ok: true,
+      item: updated || item,
+      detail: detail || null,
+    };
+  }
+
+  function takeAllQueueItems() {
+    const open = unconsumedQueueItems();
+    lastTakeAt = Date.now();
+    const now = nowIso();
+    const results = [];
+    for (const item of open) {
+      const updated = patchQueueEntry(item.id, { state: 'claimed', claimedAt: now });
+      results.push({
+        item: updated || item,
+        detail: getDispatchDetail(item.dispatchId) || null,
+      });
+    }
+    if (results.length) {
+      saveStore();
+      broadcastQueue({ withState: true });
+    }
+    return {
+      ok: true,
+      count: results.length,
+      results,
+    };
+  }
+
+  function dismissQueueItem(ref, reason = '') {
+    const item = findQueueEntry(ref);
+    if (!item) return null;
+    const updated = patchQueueEntry(item.id, {
+      state: 'dismissed',
+      dismissedAt: nowIso(),
+      dismissReason: String(reason || '').trim(),
+    });
+    saveStore();
+    broadcastQueue({ withState: true });
+    return {
+      ok: true,
+      item: updated || item,
+    };
+  }
+
+  function clearResolvedQueue() {
+    try {
+      if (typeof storeRef.clearResolvedDispatchQueue === 'function') {
+        storeRef.clearResolvedDispatchQueue();
+      } else {
+        for (let i = fallbackQueue.length - 1; i >= 0; i -= 1) {
+          if (fallbackQueue[i].state === 'claimed' || fallbackQueue[i].state === 'dismissed') {
+            fallbackQueue.splice(i, 1);
+          }
+        }
+      }
+    } catch {}
+    saveStore();
+    broadcastQueue({ withState: true });
+    return readQueueAll();
+  }
+
+  async function notifyMasterQueueNow({ forceInterrupt = true } = {}) {
+    const sent = await flushMasterInbox({ force: true, allowInterrupt: Boolean(forceInterrupt) });
+    return { ok: sent, queue: listQueue({ state: 'all' }) };
   }
 
   // ---------------- 线程直通（Steer Worker） ----------------
@@ -1436,6 +1808,7 @@ function createDispatcher(options = {}) {
     broadcastDispatches({ withState: true });
 
     cascadeBlockDependents(dispatch.id);
+    notifySettled();
     if (convId) schedulePump(convId, 400);
     return { ok: true, dispatch: updated };
   }
@@ -1527,9 +1900,9 @@ function createDispatcher(options = {}) {
     const id = asId(convId);
     if (!id) return { handled: false };
 
-    // 主控自身回合结束 -> 检查是否有待回传的分控汇报
+    // 主控自身回合结束 -> 检查是否有待通知的新入队分控回报
     if (id === MASTER_CONV_ID) {
-      if (masterInbox.length) scheduleMasterFlush(masterFlushDelayMs);
+      if (pendingQueueItems().length) scheduleMasterFlush(masterFlushDelayMs);
       return { handled: true, role: 'master' };
     }
 
@@ -1559,15 +1932,67 @@ function createDispatcher(options = {}) {
     return { handled: true, dispatch: updated };
   }
 
+  function readPtyFallbackSnippet(convId) {
+    try {
+      const snap = ptyRef.snapshot ? ptyRef.snapshot(convId) : null;
+      const raw = snap && typeof snap.data === 'string' ? snap.data : '';
+      if (!raw) return '';
+      const clean = raw
+        .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+        .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+        .replace(/[\r]+/g, '\n')
+        .trim();
+      return clean.slice(-1600);
+    } catch {
+      return '';
+    }
+  }
+
+  /**
+   * Stop hook 漏触发兜底（例如远端 AGY/Claude/Codex 回到 waiting 提示符但未触发 Stop hook）：
+   * 留出 1200ms 宽限期让 Stop hook 优先上报；若仍未收尾且 PTY 确认已空闲，
+   * 自动读取最新会话记录（或终端尾部）完成派发、解锁下游 DAG 并唤醒主控！
+   */
+  function scheduleIdleCompletionCheck(convId, graceMs = 1200) {
+    const id = asId(convId);
+    const active = activeByConv.get(id);
+    if (!active || active.idleCheckTimer) return;
+    if (!active.injectedAt || Date.now() - active.injectedAt < 3000) return;
+
+    const capturedActive = active;
+    active.idleCheckTimer = setTimeout(() => {
+      capturedActive.idleCheckTimer = null;
+      if (activeByConv.get(id) !== capturedActive) return;
+      const ptyStatus = safeStatusOf(id);
+      if (ptyStatus !== 'waiting') return;
+      const dispatch = findDispatch(capturedActive.dispatchId);
+      if (!dispatch || dispatch.status !== 'running') return;
+
+      const turn = readLatestTurn(id, 10000);
+      const assistantResult =
+        (turn && turn.found && turn.lastAssistantMessage) || readPtyFallbackSnippet(id);
+      completeDispatch(dispatch, {
+        assistantResult,
+        snippet: makeSnippet(assistantResult, 240),
+        transcriptFile: transcriptFileFor(id),
+      });
+    }, Math.max(200, Number(graceMs) || 1200));
+    if (typeof active.idleCheckTimer.unref === 'function') active.idleCheckTimer.unref();
+  }
+
   function onConvIdle(convId) {
     const id = asId(convId);
     if (!id) return;
     if (id === MASTER_CONV_ID) {
-      if (masterInbox.length) scheduleMasterFlush(masterFlushDelayMs);
+      if (pendingQueueItems().length) scheduleMasterFlush(masterFlushDelayMs);
       return;
     }
-    if (!activeByConv.has(id) && (queuesByConv.get(id) || []).length > 0) {
-      schedulePump(id, 300);
+    if (activeByConv.has(id)) {
+      scheduleIdleCompletionCheck(id, 1200);
+      return;
+    }
+    if ((queuesByConv.get(id) || []).length > 0) {
+      schedulePump(id, 200);
     }
   }
 
@@ -1640,7 +2065,73 @@ function createDispatcher(options = {}) {
     }
   }
 
-  // ---------------- Watchdog 独立看门狗 ----------------
+  // ---------------- Watchdog 独立看门狗（含孤儿状态自动自愈） ----------------
+
+  function reconcileOrphanDispatches() {
+    const all = listDispatches();
+    let reconciled = false;
+    for (const d of all) {
+      if (!d || !d.id) continue;
+      if (d.status === 'running' || d.status === 'starting') {
+        const active = d.targetConvId ? activeByConv.get(d.targetConvId) : null;
+        if (active && active.dispatchId === d.id) continue;
+        // 内存中已无跟踪记录（如服务重启/异常中断遗留的孤儿状态）-> 立即自愈回收
+        const ptyStatus = d.targetConvId ? safeStatusOf(d.targetConvId) : 'idle';
+        if (ptyStatus === 'running' || ptyStatus === 'starting') continue;
+        const turn = d.targetConvId ? readLatestTurn(d.targetConvId, 8000) : { found: false };
+        if (turn.found && turn.lastAssistantMessage && d.dispatchedAt) {
+          completeDispatch(d, {
+            assistantResult: turn.lastAssistantMessage,
+            snippet: makeSnippet(turn.lastAssistantMessage, 240),
+            transcriptFile: transcriptFileFor(d.targetConvId),
+          });
+        } else {
+          storeRef.updateDispatch(d.id, {
+            status: 'interrupted',
+            completedAt: nowIso(),
+            error: pick(
+              'Recovered stale running dispatch (worker not active)',
+              '看门狗已回收陈旧的挂起分控状态（分控进程未在运行）'
+            ),
+          });
+          writeSpillRecord(findDispatch(d.id));
+          cascadeBlockDependents(d.id);
+        }
+        reconciled = true;
+      } else if (d.status === 'waiting_deps') {
+        const check = areDepsSatisfied(d);
+        if (check.ready) {
+          storeRef.updateDispatch(d.id, { status: 'queued', error: '' });
+          writeSpillRecord(findDispatch(d.id));
+          enqueueForWorker(d.id);
+          reconciled = true;
+        } else if (check.failedDep) {
+          storeRef.updateDispatch(d.id, {
+            status: 'blocked',
+            completedAt: nowIso(),
+            error: pick(
+              `Blocked because upstream dispatch ${String(check.failedDep.id || '').slice(0, 8)} is ${check.failedDep.status}`,
+              `前置依赖 ${String(check.failedDep.id || '').slice(0, 8)} 状态为 ${check.failedDep.status}`
+            ),
+          });
+          writeSpillRecord(findDispatch(d.id));
+          reconciled = true;
+        }
+      } else if (d.status === 'queued' && d.targetConvId) {
+        const active = activeByConv.get(d.targetConvId);
+        const q = queuesByConv.get(d.targetConvId) || [];
+        if ((!active || active.dispatchId !== d.id) && !q.includes(d.id)) {
+          enqueueForWorker(d.id);
+          reconciled = true;
+        }
+      }
+    }
+    if (reconciled) {
+      saveStore();
+      broadcastDispatches({ withState: true });
+      notifySettled();
+    }
+  }
 
   function runWatchdogTick() {
     const now = Date.now();
@@ -1655,7 +2146,6 @@ function createDispatcher(options = {}) {
         onDispatchTimeout(convId, active);
         continue;
       }
-      // 进程在 running 状态下静默消失（例如被外部 kill）时的兜底回收
       if (
         dispatch.status === 'running' &&
         active.injectedAt &&
@@ -1664,12 +2154,19 @@ function createDispatcher(options = {}) {
         const ptyStatus = safeStatusOf(convId);
         if (TERMINAL_GONE.includes(ptyStatus) || ptyStatus === 'idle') {
           onPtyExit(convId, -1);
+        } else if (ptyStatus === 'waiting') {
+          // Worker 已回到空闲提示符但 Stop hook 未触发 -> 自动兜底收尾并唤醒主控
+          scheduleIdleCompletionCheck(convId, 800);
         }
       }
     }
-    // 主控处于等待输入态且有积压汇报时自动投递
-    if (masterInbox.length && safeStatusOf(MASTER_CONV_ID) === 'waiting') {
-      flushMasterInbox();
+    reconcileOrphanDispatches();
+    // 有未通知队列项时按当前策略尝试唤醒/打断主控
+    if (pendingQueueItems().length && shouldAutoReport({ autoReport: true })) {
+      const masterStatus = safeStatusOf(MASTER_CONV_ID);
+      if (masterStatus === 'waiting' || (shouldInterruptOnReport() && masterStatus === 'running')) {
+        flushMasterInbox().catch(() => {});
+      }
     }
   }
 
@@ -1703,7 +2200,10 @@ function createDispatcher(options = {}) {
     stop();
     activeByConv.clear();
     queuesByConv.clear();
-    masterInbox.length = 0;
+    fallbackQueue.length = 0;
+    lastInterruptAt = 0;
+    lastTakeAt = 0;
+    notifyingMaster = false;
     startWatchdog();
   }
 
@@ -1753,6 +2253,7 @@ function createDispatcher(options = {}) {
     } else if (filter === 'failed') {
       filtered = all.filter((item) => TERMINAL_FAILURE_STATUSES.has(item.status));
     }
+    const queueSummary = listQueue({ state: 'all' }).counts;
     return {
       counts: {
         total: all.length,
@@ -1760,7 +2261,9 @@ function createDispatcher(options = {}) {
         awaitingHuman: all.filter((item) => item.status === 'awaiting_human').length,
         completed: all.filter((item) => item.status === 'completed').length,
         failed: all.filter((item) => TERMINAL_FAILURE_STATUSES.has(item.status)).length,
-        pendingMasterReports: masterInbox.length,
+        pendingMasterReports: queueSummary.unconsumed,
+        queuePending: queueSummary.pending,
+        queueUnconsumed: queueSummary.unconsumed,
       },
       dispatches: filtered,
     };
@@ -1780,6 +2283,13 @@ function createDispatcher(options = {}) {
     getDispatchDetail,
     getWorkerOutput,
     getSummary,
+    listQueue,
+    peekQueueItem,
+    takeQueueItem,
+    takeAllQueueItems,
+    dismissQueueItem,
+    clearResolvedQueue,
+    notifyMasterQueueNow,
     onConvTurnComplete,
     onConvIdle,
     onPtyExit,
@@ -1792,7 +2302,6 @@ function createDispatcher(options = {}) {
     // 仅供测试与调试
     _activeByConv: activeByConv,
     _queuesByConv: queuesByConv,
-    _masterInbox: masterInbox,
   };
 }
 

@@ -291,6 +291,21 @@ export const api = {
     request(`/api/master/dispatches/${encodeURIComponent(id)}/retry`, { method: 'POST' }),
   clearMasterDispatches: () =>
     request('/api/master/dispatches/clear', { method: 'POST' }),
+  // SuperAgent 主控持久化回报队列（按需拉取 + 实时打断通知）
+  getMasterQueue: (state = 'all') =>
+    request(`/api/master/queue?state=${encodeURIComponent(state)}`),
+  notifyMasterQueue: (forceInterrupt = true) =>
+    request('/api/master/queue/notify', {
+      method: 'POST',
+      body: { forceInterrupt },
+    }),
+  dismissMasterQueueItem: (ref, reason = '') =>
+    request(`/api/master/queue/${encodeURIComponent(ref)}/dismiss`, {
+      method: 'POST',
+      body: { reason },
+    }),
+  clearMasterQueue: () =>
+    request('/api/master/queue/clear', { method: 'POST' }),
   // Tier-1 入口需求澄清 Agent（Grill-Me Intake -> Master）
   listIntakeChats: () => request('/api/intake/chats'),
   createIntakeChat: (payload = {}) =>

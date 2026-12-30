@@ -104,6 +104,7 @@ export default function MasterChatPanel({
   masterChat,
   approvals,
   dispatches,
+  resultQueue,
   intakeChats,
   intakeHandoffs,
   selectedAgentId,
@@ -120,12 +121,16 @@ export default function MasterChatPanel({
   onToggleApproval,
   onToggleAutoDispatch,
   onToggleAutoReport,
+  onToggleInterruptOnReport,
   onApproveAction,
   onRejectAction,
   onClearApprovals,
   onCancelDispatch,
   onRetryDispatch,
   onClearDispatches,
+  onNotifyQueue,
+  onDismissQueueItem,
+  onClearQueue,
   onCreateIntake,
   onUpdateIntake,
   onDeleteIntake,
@@ -157,7 +162,8 @@ export default function MasterChatPanel({
   const requireApproval = chat.requireApproval !== false;
   const autoDispatch = chat.autoDispatch !== false;
   const autoReport = chat.autoReport !== false;
-  const masterCliType = chat.cliType || 'claude';
+  const interruptOnReport = chat.interruptOnReport !== false;
+  const masterCliType = chat.cliType || 'agy';
 
   const intakes = Array.isArray(intakeChats)
     ? intakeChats
@@ -200,6 +206,18 @@ export default function MasterChatPanel({
     (item) => item && !ACTIVE_DISPATCH_SET.has(item.status)
   );
 
+  const queueList = Array.isArray(resultQueue)
+    ? resultQueue
+    : Array.isArray(state?.dispatchQueue)
+      ? state.dispatchQueue
+      : [];
+  const openQueueItems = queueList.filter(
+    (item) => item && (item.state === 'pending' || item.state === 'notified')
+  );
+  const resolvedQueueItems = queueList.filter(
+    (item) => item && item.state !== 'pending' && item.state !== 'notified'
+  );
+
   const queuedHandoffs = handoffList.filter(
     (item) => item && (item.status === 'queued' || item.status === 'delivering')
   );
@@ -235,6 +253,12 @@ export default function MasterChatPanel({
   const handleAutoReportToggle = async () => {
     try {
       await onToggleAutoReport?.(!autoReport);
+    } catch {}
+  };
+
+  const handleInterruptToggle = async () => {
+    try {
+      await onToggleInterruptOnReport?.(!interruptOnReport);
     } catch {}
   };
 
@@ -362,16 +386,34 @@ export default function MasterChatPanel({
     const itemBusy = handoffBusyId === item.id;
     const queuePos = isQueued ? queuedHandoffs.findIndex((q) => q.id === item.id) + 1 : 0;
 
+    const statusBadge =
+      item.status === 'delivered'
+        ? isEn
+          ? '✓ Delivered'
+          : '✓ 已送达主控'
+        : item.status === 'delivering'
+          ? isEn
+            ? '⚡ Delivering…'
+            : '⚡ 正在递交…'
+          : item.status === 'cancelled'
+            ? isEn
+              ? '✕ Cancelled'
+              : '✕ 已取消'
+            : item.status === 'failed'
+              ? isEn
+                ? '⚠ Delivery failed'
+                : '⚠ 递交失败'
+              : `${deliveryModeIcon(item.mode)} ${deliveryModeLabel(item.mode, t)}${queuePos > 0 ? ` #${queuePos}` : ''}`;
+
     return (
       <article
-        className={`master-handoff-card is-${item.status || 'queued'} mode-${item.mode || 'wait_master'}`}
+        className={`master-handoff-card is-${item.status || 'queued'} mode-${item.mode || 'immediate'}`}
         key={item.id}
         data-testid={`intake-handoff-card-${item.status}`}
       >
         <div className="master-handoff-line">
           <span className={`master-handoff-pill is-${item.status || 'queued'}`}>
-            {deliveryModeIcon(item.mode)} {deliveryModeLabel(item.mode, t)}
-            {queuePos > 0 && ` #${queuePos}`}
+            {statusBadge}
           </span>
           <span className="master-handoff-source" title={item.intakeTitle || item.intakeId}>
             {item.intakeTitle || t('intake.defaultTitle')}
@@ -641,7 +683,13 @@ export default function MasterChatPanel({
                 <span className={`status-dot tone-${masterMeta.tone}`} />
                 <div className="master-head-title">
                   <strong>★ {t('master.title')}</strong>
-                  <span style={{ color: masterMeta.color }}>{masterMeta.label}</span>
+                  <span style={{ color: masterStatus === 'waiting' && activeDispatches.length > 0 ? '#62c6c9' : masterMeta.color }}>
+                    {masterStatus === 'waiting' && activeDispatches.length > 0
+                      ? isEn
+                        ? `Waiting for ${activeDispatches.length} worker(s)`
+                        : `等待分控完成（${activeDispatches.length} 个进行中）`
+                      : masterMeta.label}
+                  </span>
                 </div>
                 <select
                   className="cli-select cli-select--tiny master-cli-select"
@@ -689,14 +737,38 @@ export default function MasterChatPanel({
                     title={
                       autoReport
                         ? isEn
-                          ? 'Auto-Report is ON — worker completions/errors are automatically reported back to Master Router'
-                          : '事件驱动自动回传已开启：分控完成/失败/需确认时自动向主控汇报摘要'
+                          ? 'Auto-Report is ON — worker completions/errors enter the Result Queue and notify Master'
+                          : '事件驱动回报队列已开启：分控完成/失败/需确认时入队并唤醒主控'
                         : isEn
-                          ? 'Auto-Report is OFF — click to automatically report worker results back to Master'
-                          : '自动回传已关闭：点击开启分控完成自动回传主控'
+                          ? 'Auto-Report is OFF — results still queue silently without waking Master'
+                          : '自动通知已关闭：分控结果仍静默入队，点击恢复自动唤醒主控'
                     }
                   >
                     {autoReport ? `📡 ${t('master.autoReportOn')}` : `🔕 ${t('master.autoReportOff')}`}
+                  </button>
+                  <button
+                    type="button"
+                    className={`master-approval-pill ${interruptOnReport ? 'is-dispatch-on' : 'is-muted'}`}
+                    onClick={handleInterruptToggle}
+                    disabled={busy}
+                    data-testid="master-interrupt-report-toggle"
+                    title={
+                      interruptOnReport
+                        ? isEn
+                          ? 'Real-time Queue Interrupt ON — politely interrupts Master (ESC) when new worker results arrive so Master can decide whether to pull them'
+                          : '队列实时打断已开启：分控有新结果入队时实时发 ESC 礼貌打断主控，由主控自主决定是否拉取'
+                        : isEn
+                          ? 'Real-time Queue Interrupt OFF — Master is notified only when idle'
+                          : '队列实时打断已关闭：仅在主控空闲时推送队列更新通知'
+                    }
+                  >
+                    {interruptOnReport
+                      ? isEn
+                        ? '⚡ Live Interrupt'
+                        : '⚡ 实时打断'
+                      : isEn
+                        ? '⏸ Idle Notify'
+                        : '⏸ 空闲通知'}
                   </button>
                   <button
                     type="button"
@@ -895,6 +967,125 @@ export default function MasterChatPanel({
               </section>
             )}
 
+            {queueList.length > 0 && (
+              <section className="master-dispatches" data-testid="master-result-queue">
+                <div className="master-dispatches-head">
+                  <span className="master-dispatches-title">
+                    📬 {isEn ? 'Worker Result Queue' : '分控回报队列'}
+                    {openQueueItems.length > 0 && (
+                      <em>
+                        {isEn
+                          ? `${openQueueItems.length} unconsumed`
+                          : `${openQueueItems.length} 待主控签收`}
+                      </em>
+                    )}
+                  </span>
+                  <div style={{ display: 'flex', gap: 6 }}>
+                    {openQueueItems.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn tiny primary"
+                        onClick={() => onNotifyQueue?.(true)}
+                        disabled={busy}
+                        title={
+                          isEn
+                            ? 'Send queue update signal to Master immediately (interrupts if running)'
+                            : '立即向主控推送队列更新信号（运行中将礼貌打断）'
+                        }
+                      >
+                        {isEn ? '⚡ Notify' : '⚡ 通知主控'}
+                      </button>
+                    )}
+                    {resolvedQueueItems.length > 0 && (
+                      <button
+                        type="button"
+                        className="btn tiny master-clear-btn"
+                        onClick={() => onClearQueue?.()}
+                        disabled={busy}
+                      >
+                        {isEn ? 'Clear' : '清理已处理'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {openQueueItems.slice(0, 6).map((qItem) => {
+                  const stateLabel =
+                    qItem.state === 'pending'
+                      ? isEn
+                        ? 'Pending notify'
+                        : '待通知'
+                      : isEn
+                        ? 'Notified · awaiting pull'
+                        : '已通知·待主控取';
+                  return (
+                    <article
+                      className={`master-dispatch-card is-${qItem.event || 'completed'}`}
+                      key={qItem.id}
+                      data-testid={`master-queue-item-${qItem.state}`}
+                    >
+                      <div className="master-dispatch-line">
+                        <span className={`master-dispatch-pill is-${qItem.event || 'completed'}`}>
+                          #{qItem.seq} · {stateLabel}
+                        </span>
+                        <span className="master-dispatch-target" title={qItem.worker}>
+                          <strong>{qItem.key || String(qItem.dispatchId || '').slice(0, 8)}</strong>
+                          <em> · {qItem.worker}</em>
+                        </span>
+                        <button
+                          type="button"
+                          className="btn tiny"
+                          title={isEn ? 'Dismiss from queue' : '忽略并移出待消费队列'}
+                          onClick={() => onDismissQueueItem?.(qItem.id)}
+                        >
+                          ✕
+                        </button>
+                      </div>
+                      {(qItem.oneLineSummary || qItem.goal) && (
+                        <p className="master-dispatch-snippet">
+                          {qItem.oneLineSummary || qItem.goal}
+                        </p>
+                      )}
+                    </article>
+                  );
+                })}
+
+                {resolvedQueueItems.length > 0 && (
+                  <details className="master-dispatch-finished">
+                    <summary>
+                      {isEn
+                        ? `Claimed / Dismissed (${resolvedQueueItems.length})`
+                        : `主控已签收 / 已忽略（${resolvedQueueItems.length}）`}
+                    </summary>
+                    <div className="master-dispatch-finished-list">
+                      {resolvedQueueItems.slice(0, 8).map((qItem) => (
+                        <div
+                          className="master-history-row"
+                          key={qItem.id}
+                          style={{ padding: '4px 8px', fontSize: 11 }}
+                        >
+                          <span className="master-history-action">#{qItem.seq}</span>
+                          <span className="master-history-summary">
+                            {qItem.key || String(qItem.dispatchId || '').slice(0, 8)} ·{' '}
+                            {qItem.oneLineSummary || qItem.goal}
+                          </span>
+                          <span className="master-history-status">
+                            {qItem.state === 'claimed'
+                              ? isEn
+                                ? 'Claimed'
+                                : '已签收'
+                              : isEn
+                                ? 'Dismissed'
+                                : '已忽略'}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                )}
+              </section>
+            )}
+
             {dispatchList.length > 0 && (
               <section className="master-dispatches" data-testid="master-dispatches">
                 <div className="master-dispatches-head">
@@ -976,7 +1167,7 @@ export default function MasterChatPanel({
                   </button>
                   <select
                     className="cli-select cli-select--tiny master-cli-select"
-                    value={selectedIntake.cliType || 'claude'}
+                    value={selectedIntake.cliType || 'agy'}
                     onChange={(event) => {
                       const next = event.target.value;
                       if (!next || next === selectedIntake.cliType) return;
@@ -999,7 +1190,7 @@ export default function MasterChatPanel({
                     <span className="intake-delivery-label">{t('intake.deliveryPolicy')}</span>
                     <select
                       className="cli-select cli-select--tiny intake-mode-select"
-                      value={selectedIntake.deliveryMode || 'wait_master'}
+                      value={selectedIntake.deliveryMode || 'immediate'}
                       data-testid="intake-delivery-mode"
                       onChange={(event) =>
                         onUpdateIntake?.(selectedIntake.id, { deliveryMode: event.target.value })

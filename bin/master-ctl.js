@@ -58,6 +58,12 @@ const HELP = `DevAtlas Global Master Chat CLI (SuperAgent Router)
 Usage:
   master-ctl.js overview
   master-ctl.js intake-queue
+  master-ctl.js queue [list] [--all | --state unconsumed|pending|notified|claimed|dismissed|all]
+  master-ctl.js queue peek <seq|dispatchId|key>
+  master-ctl.js queue take <seq|dispatchId|key>
+  master-ctl.js queue take --all
+  master-ctl.js queue dismiss <seq|dispatchId|key> [--reason "..."]
+  master-ctl.js queue clear
   master-ctl.js dispatches [--status active|completed|failed|all]
   master-ctl.js dispatch-detail <dispatchId>
   master-ctl.js worker-output <convId>
@@ -248,6 +254,89 @@ async function main() {
       `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
     );
     return res.ok ? 0 : 1;
+  }
+
+  if (command === 'queue') {
+    const rest = argv.slice(1);
+    const sub = String(rest[0] || 'list').trim().toLowerCase();
+    if (!rest.length || sub === 'list' || sub.startsWith('-')) {
+      const listArgs = sub === 'list' ? rest.slice(1) : rest;
+      let state = 'unconsumed';
+      for (let i = 0; i < listArgs.length; i += 1) {
+        const arg = listArgs[i];
+        if (arg === '--all') state = 'all';
+        else if (arg === '--state' && listArgs[i + 1]) {
+          state = String(listArgs[i + 1]).trim();
+          i += 1;
+        } else if (arg.startsWith('--state=')) {
+          state = arg.slice('--state='.length).trim();
+        }
+      }
+      const res = await request('GET', `/api/master/queue?state=${encodeURIComponent(state)}`);
+      process.stdout.write(
+        `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+      );
+      return res.ok ? 0 : 1;
+    }
+
+    if (sub === 'peek') {
+      const ref = String(rest[1] || '').trim();
+      if (!ref) throw new Error('Missing queue ref. Usage: master-ctl.js queue peek <seq|dispatchId|key>');
+      const res = await request('GET', `/api/master/queue/${encodeURIComponent(ref)}`);
+      process.stdout.write(
+        `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+      );
+      return res.ok ? 0 : 1;
+    }
+
+    if (sub === 'take') {
+      const target = String(rest[1] || '').trim();
+      if (!target) {
+        throw new Error('Missing queue ref or --all. Usage: master-ctl.js queue take <seq|dispatchId|key|--all>');
+      }
+      const res =
+        target === '--all' || target === 'all'
+          ? await request('POST', '/api/master/queue/take-all', {})
+          : await request('POST', `/api/master/queue/${encodeURIComponent(target)}/take`, {});
+      process.stdout.write(
+        `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+      );
+      return res.ok ? 0 : 1;
+    }
+
+    if (sub === 'dismiss' || sub === 'ack' || sub === 'skip') {
+      const ref = String(rest[1] || '').trim();
+      if (!ref) {
+        throw new Error('Missing queue ref. Usage: master-ctl.js queue dismiss <seq|dispatchId|key> [--reason "..."]');
+      }
+      let reason = '';
+      for (let i = 2; i < rest.length; i += 1) {
+        const arg = rest[i];
+        if (arg === '--reason' && rest[i + 1]) {
+          reason = String(rest[i + 1]);
+          i += 1;
+        } else if (arg.startsWith('--reason=')) {
+          reason = arg.slice('--reason='.length);
+        }
+      }
+      const res = await request('POST', `/api/master/queue/${encodeURIComponent(ref)}/dismiss`, {
+        reason,
+      });
+      process.stdout.write(
+        `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+      );
+      return res.ok ? 0 : 1;
+    }
+
+    if (sub === 'clear') {
+      const res = await request('POST', '/api/master/queue/clear', {});
+      process.stdout.write(
+        `${res.body != null ? JSON.stringify(res.body, null, 2) : res.text || ''}\n`
+      );
+      return res.ok ? 0 : 1;
+    }
+
+    throw new Error(`Unknown queue subcommand "${sub}". Use list, peek, take, dismiss, or clear.`);
   }
 
   if (command === 'dispatches') {

@@ -181,9 +181,17 @@ function createMasterController({ store, workdoc, flow, dispatcher, broadcast, o
             requireApproval: masterChat.requireApproval !== false,
             autoDispatch: masterChat.autoDispatch !== false,
             autoReport: masterChat.autoReport !== false,
+            interruptOnReport: masterChat.interruptOnReport !== false,
             status: masterChat.status,
           }
         : null,
+      resultQueue:
+        dispatcher && typeof dispatcher.listQueue === 'function'
+          ? dispatcher.listQueue({ state: 'unconsumed' })
+          : {
+              counts: { total: 0, pending: 0, notified: 0, unconsumed: 0, claimed: 0, dismissed: 0 },
+              items: [],
+            },
       dispatches: dispatcher
         ? dispatcher.getSummary({ status: 'all' })
         : {

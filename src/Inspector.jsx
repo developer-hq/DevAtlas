@@ -85,6 +85,7 @@ export default function Inspector({
   masterChat,
   masterApprovals,
   masterDispatches,
+  masterQueue,
   intakeChats,
   intakeHandoffs,
   selectedMasterAgentId,
@@ -103,6 +104,9 @@ export default function Inspector({
   onCancelMasterDispatch,
   onRetryMasterDispatch,
   onClearMasterDispatches,
+  onNotifyMasterQueue,
+  onDismissMasterQueueItem,
+  onClearMasterQueue,
   onCreateIntake,
   onUpdateIntake,
   onDeleteIntake,
@@ -284,6 +288,7 @@ export default function Inspector({
           masterChat={masterInfo}
           approvals={masterApprovals}
           dispatches={masterDispatches}
+          resultQueue={masterQueue}
           intakeChats={intakeChats}
           intakeHandoffs={intakeHandoffs}
           selectedAgentId={selectedMasterAgentId}
@@ -300,12 +305,16 @@ export default function Inspector({
           onToggleApproval={(next) => onUpdateMaster?.({ requireApproval: next })}
           onToggleAutoDispatch={(next) => onUpdateMaster?.({ autoDispatch: next })}
           onToggleAutoReport={(next) => onUpdateMaster?.({ autoReport: next })}
+          onToggleInterruptOnReport={(next) => onUpdateMaster?.({ interruptOnReport: next })}
           onApproveAction={onApproveMaster}
           onRejectAction={onRejectMaster}
           onClearApprovals={onClearMasterApprovals}
           onCancelDispatch={onCancelMasterDispatch}
           onRetryDispatch={onRetryMasterDispatch}
           onClearDispatches={onClearMasterDispatches}
+          onNotifyQueue={onNotifyMasterQueue}
+          onDismissQueueItem={onDismissMasterQueueItem}
+          onClearQueue={onClearMasterQueue}
           onCreateIntake={onCreateIntake}
           onUpdateIntake={onUpdateIntake}
           onDeleteIntake={onDeleteIntake}

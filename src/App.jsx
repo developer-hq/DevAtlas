@@ -249,6 +249,7 @@ export default function App() {
   // 全局主 Chat & Tier-1 入口澄清 Agent：人类审批队列、SuperAgent 派发队列、入口递交队列与选中项。
   const [masterApprovals, setMasterApprovals] = useState([]);
   const [masterDispatches, setMasterDispatches] = useState([]);
+  const [masterQueue, setMasterQueue] = useState([]);
   const [intakeHandoffs, setIntakeHandoffs] = useState([]);
   const [selectedMasterAgentId, setSelectedMasterAgentId] = useState('master-chat');
   const [masterBusy, setMasterBusy] = useState(false);
@@ -426,6 +427,7 @@ export default function App() {
         wsInfo,
         masterInfo,
         dispatchInfo,
+        queueInfo,
         intakeHandoffInfo,
         sshInfo,
         fileLimitsInfo,
@@ -448,6 +450,8 @@ export default function App() {
           api.getMasterApprovals().catch(() => null),
           // SuperAgent 主控 -> 分控自动派发任务列表。
           api.getMasterDispatches().catch(() => null),
+          // SuperAgent 主控持久化回报队列。
+          api.getMasterQueue('all').catch(() => null),
           // Tier-1 入口需求澄清 Agent 递交队列。
           api.getIntakeHandoffs().catch(() => null),
           // 原生 SSH 远端状态与端口转发。
@@ -479,6 +483,11 @@ export default function App() {
         setMasterDispatches(dispatchInfo.dispatches);
       } else if (Array.isArray(next?.dispatches)) {
         setMasterDispatches(next.dispatches);
+      }
+      if (queueInfo && Array.isArray(queueInfo.items)) {
+        setMasterQueue(queueInfo.items);
+      } else if (Array.isArray(next?.dispatchQueue)) {
+        setMasterQueue(next.dispatchQueue);
       }
       if (intakeHandoffInfo && Array.isArray(intakeHandoffInfo.handoffs)) {
         setIntakeHandoffs(intakeHandoffInfo.handoffs);
@@ -957,6 +966,7 @@ export default function App() {
           });
           if (Array.isArray(message.state.timelineRuns)) setTimelineRuns(message.state.timelineRuns);
           if (Array.isArray(message.state.dispatches)) setMasterDispatches(message.state.dispatches);
+          if (Array.isArray(message.state.dispatchQueue)) setMasterQueue(message.state.dispatchQueue);
           if (Array.isArray(message.state.intakeHandoffs)) {
             setIntakeHandoffs(message.state.intakeHandoffs);
           }
@@ -1030,6 +1040,9 @@ export default function App() {
         }
         if (message.type === 'master-dispatches' && Array.isArray(message.dispatches)) {
           setMasterDispatches(message.dispatches);
+        }
+        if (message.type === 'master-queue' && Array.isArray(message.queue)) {
+          setMasterQueue(message.queue);
         }
         if (message.type === 'intake-handoffs' && Array.isArray(message.handoffs)) {
           setIntakeHandoffs(message.handoffs);
@@ -1456,6 +1469,17 @@ export default function App() {
               : tGlobal('master.autoReportOffToast'),
             'ok'
           );
+        } else if (patch?.interruptOnReport !== undefined) {
+          notify(
+            patch.interruptOnReport
+              ? isEnglishNow()
+                ? 'Queue real-time interrupt enabled — Master is interrupted on new worker results'
+                : '已开启队列实时打断：分控有新回报时将实时通知并打断主控'
+              : isEnglishNow()
+                ? 'Queue real-time interrupt paused — Master will be notified when idle'
+                : '已切换为仅空闲通知：分控回报将静默入队，待主控空闲时通知',
+            'ok'
+          );
         } else if (patch?.cliType) {
           notify(tGlobal('master.cliUpdatedToast'), 'ok');
         }
@@ -1562,6 +1586,57 @@ export default function App() {
       const result = await api.clearMasterDispatches();
       if (Array.isArray(result?.dispatches)) setMasterDispatches(result.dispatches);
       notify(tGlobal('master.dispatchClearedToast'), 'ok');
+    } catch (error) {
+      notify(error.message);
+    }
+  }, [notify]);
+
+  const notifyMasterQueue = useCallback(
+    async (forceInterrupt = true) => {
+      try {
+        const result = await api.notifyMasterQueue(forceInterrupt);
+        if (Array.isArray(result?.queue?.items)) setMasterQueue(result.queue.items);
+        notify(
+          result?.ok
+            ? isEnglishNow()
+              ? 'Queue update signal sent to Master'
+              : '已向主控发送回报队列更新通知'
+            : isEnglishNow()
+              ? 'No unconsumed queue items to notify'
+              : '当前没有待通知的回报队列项',
+          result?.ok ? 'ok' : 'info'
+        );
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const dismissMasterQueueItem = useCallback(
+    async (ref) => {
+      try {
+        const result = await api.dismissMasterQueueItem(ref, 'dismissed by user');
+        if (result?.item) {
+          setMasterQueue((prev) =>
+            prev.map((item) => (item && item.id === result.item.id ? { ...item, ...result.item } : item))
+          );
+        }
+      } catch (error) {
+        notify(error.message);
+      }
+    },
+    [notify]
+  );
+
+  const clearMasterQueue = useCallback(async () => {
+    try {
+      const result = await api.clearMasterQueue();
+      if (Array.isArray(result?.items)) setMasterQueue(result.items);
+      notify(
+        isEnglishNow() ? 'Cleared resolved queue items' : '已清理已签收/已忽略的队列记录',
+        'ok'
+      );
     } catch (error) {
       notify(error.message);
     }
@@ -2815,10 +2890,21 @@ export default function App() {
   useEffect(() => {
     const onKey = (event) => {
       const target = event.target;
-      if (target?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+      // 绝不抢占输入框、终端、右侧主控栏、文件浏览器或任何弹窗里的 Ctrl+C / Ctrl+V！
+      if (
+        target?.closest?.(
+          'input, textarea, select, [contenteditable="true"], .xterm, .terminal-stage, .terminal-wrap, .terminal-card, .terminal-modal, .master-panel, .inspector, .explorer-panel, .file-preview-modal, .modal-backdrop, .modal'
+        )
+      ) {
+        return;
+      }
+      // 仅在画布区域（ReactFlow）内触发任务组复制/粘贴，且不覆盖页面文字选中复制。
+      if (!target?.closest?.('.react-flow')) return;
       if (!(event.ctrlKey || event.metaKey)) return;
       const key = event.key.toLowerCase();
       if (key === 'c') {
+        const sel = window.getSelection?.()?.toString?.() || '';
+        if (sel) return;
         event.preventDefault();
         copyNode();
       }
@@ -3582,6 +3668,7 @@ export default function App() {
             masterChat={state.masterChat}
             masterApprovals={masterApprovals}
             masterDispatches={masterDispatches}
+            masterQueue={masterQueue}
             intakeChats={state.intakeChats || []}
             intakeHandoffs={intakeHandoffs}
             selectedMasterAgentId={selectedMasterAgentId}
@@ -3600,6 +3687,9 @@ export default function App() {
             onCancelMasterDispatch={cancelMasterDispatch}
             onRetryMasterDispatch={retryMasterDispatch}
             onClearMasterDispatches={clearMasterDispatches}
+            onNotifyMasterQueue={notifyMasterQueue}
+            onDismissMasterQueueItem={dismissMasterQueueItem}
+            onClearMasterQueue={clearMasterQueue}
             onCreateIntake={createIntake}
             onUpdateIntake={updateIntake}
             onDeleteIntake={deleteIntake}

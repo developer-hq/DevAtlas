@@ -76,6 +76,11 @@ function buildMasterContext(conv) {
   const requireApproval = !conv || conv.requireApproval !== false;
   const autoDispatch = !conv || conv.autoDispatch !== false;
   const autoReport = !conv || conv.autoReport !== false;
+  const interruptOnReport = !conv || conv.interruptOnReport !== false;
+  const dispatchQueue = Array.isArray(state.dispatchQueue) ? state.dispatchQueue : [];
+  const unconsumedQueue = dispatchQueue.filter(
+    (item) => item && (item.state === 'pending' || item.state === 'notified')
+  );
   const nodes = Array.isArray(state.nodes) ? state.nodes : [];
   const edges = Array.isArray(state.edges) ? state.edges : [];
   const links = (Array.isArray(state.convLinks) ? state.convLinks : []).filter(
@@ -146,7 +151,7 @@ function buildMasterContext(conv) {
       `- Project: ${project.name || ''}`,
       `- Root: ${root}`,
       `- Global workdoc: ${globalFile}`,
-      `- Master chat: ${conv?.id || 'master-chat'} (cli: ${conv?.cliType || 'claude'}, approval: ${requireApproval ? 'required' : 'auto'}, autoDispatch: ${autoDispatch ? 'on' : 'off'}, autoReport: ${autoReport ? 'on' : 'off'})`,
+      `- Master chat: ${conv?.id || 'master-chat'} (cli: ${conv?.cliType || 'claude'}, approval: ${requireApproval ? 'required' : 'auto'}, autoDispatch: ${autoDispatch ? 'on' : 'off'}, autoReport: ${autoReport ? 'on' : 'off'}, realtimeInterrupt: ${interruptOnReport ? 'on' : 'off'}, unconsumedQueue: ${unconsumedQueue.length})`,
       `- Totals: ${count}`,
       '### Task Groups',
       ...(nodeLines.length ? nodeLines : ['- (empty workspace)']),
@@ -159,6 +164,9 @@ function buildMasterContext(conv) {
       '## SuperAgent Router CLI (`master-ctl.js`)',
       `- Inspect live workspace overview: \`${cmd} overview\``,
       `- Inspect queued Intake Agent handoffs: \`${cmd} intake-queue\``,
+      `- Inspect Worker Result Queue (unconsumed): \`${cmd} queue list [--all]\``,
+      `- Pull & claim full worker output from queue: \`${cmd} queue take <seq|dispatchId|key>\` (or \`queue take --all\`)`,
+      `- Skip/dismiss a queued item without reading: \`${cmd} queue dismiss <seq|dispatchId|key>\``,
       `- List worker dispatches: \`${cmd} dispatches --status active|completed|failed|all\``,
       `- Read full spilled result (Chain of Recall): \`${cmd} dispatch-detail <dispatchId>\``,
       `- Read a worker's latest output: \`${cmd} worker-output <convId>\``,
@@ -170,8 +178,8 @@ function buildMasterContext(conv) {
       '- SPEED FIRST: Never stall, never ask redundant confirmations, and never make the user copy-paste prompts. As soon as a requirement arrives (directly or via `[DevAtlas-Intake-Handoff]`), move swiftly in 1–2 tool calls:',
       '- **Prefer ONE atomic `sync-pipeline` call**: create/update the matching Task Group cards (`title`, `cwd`, `taskCard.why/steps/next`), rewire the overall canvas pipeline dependency `edges`, AND include `dispatches` in the exact same call to launch parallel/DAG Workers immediately!',
       '- Use `dispatch-batch` or `dispatch-task` when canvas cards/edges already fit and only worker execution is needed. Omit `convId` + pass `nodeId` (or `nodeKey`) to auto-pick an idle Worker or auto-spawn a fresh one.',
-      '- After dispatching, report the updated pipeline + dispatch plan concisely and STOP waiting — do NOT busy-poll. When `autoReport` is ON, DevAtlas automatically pushes `[DevAtlas-Dispatch-Report]` back into your terminal when workers finish, fail, or need input.',
-      '- Context stays clean via Inline + Spill: reports carry concise summaries plus `detail_file`. Call `dispatch-detail <id>` only when you need full output.',
+      '- After dispatching, report the updated pipeline + dispatch plan concisely and STOP waiting — do NOT busy-poll. Worker results land in the **Persistent Result Queue**, and DevAtlas sends lightweight `[DevAtlas-Queue-Interrupt]` / `[DevAtlas-Queue-Update]` signals (interrupting you in real time when needed) WITHOUT dumping bulky outputs into your context.',
+      '- **Pull-on-Demand Autonomy**: When a `[DevAtlas-Queue-Interrupt]` or `[DevAtlas-Queue-Update]` arrives, YOU decide what to do: call `master-ctl.js queue take <seq|dispatchId|key>` to pull & claim the full output of any item you need now, `queue dismiss <ref>` to archive irrelevant items, or leave non-urgent items queued while you finish higher-priority work.',
       '- Use `steer-worker` to send follow-up instructions or unblock a worker in `awaiting_human`.',
       '## Tier-1 Intake Agents (3-Tier Dispatch Flow: Intake -> Master -> Graph Workers)',
       `- There are currently ${intakeChats.length} Intake Agent(s) and ${queuedIntakes.length} queued requirement handoff(s).`,
@@ -197,7 +205,7 @@ function buildMasterContext(conv) {
     `- 项目：${project.name || ''}`,
     `- 根目录：${root}`,
     `- 全局工作文档：${globalFile}`,
-    `- 主 Chat：${conv?.id || 'master-chat'}（cli：${conv?.cliType || 'claude'}，结构审批：${requireApproval ? 'required' : 'auto'}，自动派发：${autoDispatch ? 'on' : 'off'}，自动回传：${autoReport ? 'on' : 'off'}）`,
+    `- 主 Chat：${conv?.id || 'master-chat'}（cli：${conv?.cliType || 'claude'}，结构审批：${requireApproval ? 'required' : 'auto'}，自动派发：${autoDispatch ? 'on' : 'off'}，自动回传：${autoReport ? 'on' : 'off'}，队列实时打断：${interruptOnReport ? 'on' : 'off'}，待消费回报队列：${unconsumedQueue.length}）`,
     `- 汇总：${count}`,
     '### 任务组',
     ...(nodeLines.length ? nodeLines : ['- （空工作区）']),
@@ -210,6 +218,9 @@ function buildMasterContext(conv) {
     '## SuperAgent 主控 CLI（`master-ctl.js`）',
     `- 查看实时工作区概览：\`${cmd} overview\``,
     `- 查看入口 Agent 需求递交队列：\`${cmd} intake-queue\``,
+    `- 查看分控回报队列（待消费）：\`${cmd} queue list [--all]\``,
+    `- 主动拉取并签收某条分控完整结果：\`${cmd} queue take <序号|dispatchId|key>\`（或 \`queue take --all\`）`,
+    `- 跳过/忽略暂不处理的结果：\`${cmd} queue dismiss <序号|dispatchId|key>\``,
     `- 查看分控派发状态：\`${cmd} dispatches --status active|completed|failed|all\``,
     `- 按需回溯完整分控产出（Spill Chain of Recall）：\`${cmd} dispatch-detail <dispatchId>\``,
     `- 查看指定分控最新回复：\`${cmd} worker-output <convId>\``,
@@ -221,8 +232,8 @@ function buildMasterContext(conv) {
     '- **高效优先、拒绝拖沓**：收到用户需求或入口 Agent 递交的 `[DevAtlas-Intake-Handoff:...]` 后，不要空转、不要反复确认、绝不要让用户手动切窗口复制粘贴——在 1–2 次工具调用内直接完成「改画布 + 派分控」！',
     '- **首选一次原子调用 `sync-pipeline`**：自动创建/更新所需任务组卡片（写清 `title`、`cwd`、`taskCard` 的 `why/steps/next`）、自动调整整体 Pipeline 依赖连线 `edges`，并在同一命令的 `dispatches` 字段里直接批量拉起并行/DAG 分控执行！',
     '- 若现有卡片和连线无需调整，直接用 `dispatch-batch`（多任务并行/DAG）或 `dispatch-task` 唤醒分控。省略 `convId` 仅传 `nodeId`/`nodeKey` 会自动选空闲分控或派生新分控并自动启动终端。',
-    '- 派发完成后用 3–5 行简明汇报「画布与 Pipeline 变更 + 已派发任务清单」即可结束本轮，**切勿循环 sleep 轮询**。开启 `autoReport` 时，分控完成/失败/超时/需确认都会自动推回 `[DevAtlas-Dispatch-Report]` 唤醒你继续决策。',
-    '- 遵循内联摘要 + 落盘回溯原则：仅在确实需要完整代码/报告时再调用 `dispatch-detail <id>`，保持主控上下文轻盈高速。',
+    '- 派发完成后用 3–5 行简明汇报「画布与 Pipeline 变更 + 已派发任务清单」即可结束本轮，**切勿循环 sleep 轮询**。所有分控完成/失败/超时/需确认的结果都会持久化写入**分控回报队列**，系统只向你推送极简的 `[DevAtlas-Queue-Interrupt]` / `[DevAtlas-Queue-Update]` 信号（必要时实时打断你），绝不盲目硬灌长正文污染你的上下文。',
+    '- **队列按需自主消费（DeepSeek SuperAgent 机制）**：收到 `[DevAtlas-Queue-Interrupt]` 或 `[DevAtlas-Queue-Update]` 后，由你自主决定——用 `master-ctl.js queue take <序号|dispatchId|key>` 取出并签收需要的完整产出、用 `queue dismiss <ref>` 忽略无关结果，或者先留着等手头优先级更高的工作做完再取。',
     '- 当分控进入 `awaiting_human` 提问或需要补充要求时，使用 `steer-worker` 直接把指示发给该分控。',
     '## 三级分发联动（Tier-1 入口 Agent -> Tier-2 全局主控 -> Tier-3 图谱分控）',
     `- 当前工作区有 ${intakeChats.length} 个入口 Agent，排队待递交需求 ${queuedIntakes.length} 条。`,
