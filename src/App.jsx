@@ -330,6 +330,12 @@ export default function App() {
   });
   const [sshStatus, setSshStatus] = useState({ connected: false, session: null, forwards: [] });
   const [sshModal, setSshModal] = useState({ open: false, tab: 'hosts' });
+
+  useEffect(() => {
+    try {
+      document.documentElement.dataset.devatlasRemote = sshStatus?.connected ? '1' : '0';
+    } catch {}
+  }, [sshStatus?.connected]);
   const wsPopoverRef = useRef(null);
   const lastWsToastRef = useRef({ key: '', at: 0 });
   const toastTimer = useRef(null);

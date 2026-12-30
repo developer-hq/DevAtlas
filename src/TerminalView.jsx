@@ -1029,8 +1029,77 @@ const TerminalView = React.forwardRef(function TerminalView(
     handleImageFiles(files);
   };
 
+  const hasDroppable = (dt) => {
+    if (!dt) return false;
+    const types = Array.from(dt.types || []);
+    return hasFiles(dt) || types.includes('application/x-devatlas-path');
+  };
+
+  const quotePathForTerminal = (rawPath) => {
+    const p = String(rawPath || '').trim();
+    if (!p) return '';
+    return /[\s"'()&;|<>]/.test(p) ? `"${p.replace(/"/g, '\\"')}"` : p;
+  };
+
+  const insertDroppedPaths = useCallback((paths) => {
+    const list = (Array.isArray(paths) ? paths : [paths])
+      .map(quotePathForTerminal)
+      .filter(Boolean);
+    if (!list.length) return;
+    const send = sendRef.current;
+    if (!send || !liveRef.current || lockedRef.current) {
+      notifyCannotInsert();
+      return;
+    }
+    const text = `${list.join(' ')} `;
+    send({ type: 'input', convId: convIdRef.current, data: text });
+    termRef.current?.focus();
+    flashStatus(
+      list.length === 1
+        ? getLang() === 'en'
+          ? 'Inserted 1 file path'
+          : '已插入 1 个文件路径'
+        : getLang() === 'en'
+          ? `Inserted ${list.length} file paths`
+          : `已插入 ${list.length} 个文件路径`,
+    );
+  }, [flashStatus, notifyCannotInsert]);
+
+  const handleDroppedGenericFiles = useCallback(
+    async (fileList) => {
+      if (!fileList || !fileList.length) return;
+      if (!liveRef.current || lockedRef.current) {
+        notifyCannotInsert();
+        return;
+      }
+      const isRemote =
+        typeof document !== 'undefined' &&
+        document.documentElement.dataset.devatlasRemote === '1';
+      const paths = [];
+      for (const file of fileList) {
+        const localPath =
+          !isRemote && typeof window !== 'undefined'
+            ? window.devatlasDesktop?.getPathForFile?.(file) || file.path || ''
+            : '';
+        if (localPath) {
+          paths.push(localPath);
+          continue;
+        }
+        // SSH remote mode or browser mode: upload file into workspace `.devatlas/dropped/`
+        try {
+          const uploaded = await api.uploadWorkspaceFile('.devatlas/dropped', file);
+          if (uploaded?.relPath) paths.push(uploaded.relPath);
+        } catch (err) {
+          onNotifyRef.current?.(err?.message || `上传文件 ${file.name} 失败`, 'error');
+        }
+      }
+      if (paths.length) insertDroppedPaths(paths);
+    },
+    [insertDroppedPaths, notifyCannotInsert],
+  );
+
   const onStageDragEnter = (event) => {
-    if (!allowImagesRef.current || !hasFiles(event.dataTransfer)) return;
+    if (!hasDroppable(event.dataTransfer)) return;
     event.preventDefault();
     event.stopPropagation();
     dragDepthRef.current += 1;
@@ -1038,33 +1107,43 @@ const TerminalView = React.forwardRef(function TerminalView(
   };
 
   const onStageDragOver = (event) => {
-    if (!allowImagesRef.current || !hasFiles(event.dataTransfer)) return;
+    if (!hasDroppable(event.dataTransfer)) return;
     event.preventDefault();
     event.stopPropagation();
-    event.dataTransfer.dropEffect = canInsertImagesRef.current ? 'copy' : 'none';
+    event.dataTransfer.dropEffect = liveRef.current && !lockedRef.current ? 'copy' : 'none';
   };
 
   const onStageDragLeave = (event) => {
-    if (!allowImagesRef.current) return;
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
     if (dragDepthRef.current === 0) setDragOver(false);
   };
 
   const onStageDrop = (event) => {
-    if (!allowImagesRef.current || !hasFiles(event.dataTransfer)) return;
+    if (!hasDroppable(event.dataTransfer)) return;
     event.preventDefault();
     event.stopPropagation();
     dragDepthRef.current = 0;
     setDragOver(false);
-    const dropped = Array.from(event.dataTransfer?.files || []);
-    const imageFiles = dropped.filter(isImageFile);
-    if (imageFiles.length === 0) {
-      if (dropped.length > 0) {
-        onNotifyRef.current?.(tRef.current('imageBubble.dragOnlyImages'), 'info');
-      }
+
+    // 1. Internal drag from DevAtlas File Explorer -> insert workspace relative path
+    const devatlasPath = event.dataTransfer?.getData('application/x-devatlas-path');
+    if (devatlasPath) {
+      insertDroppedPaths([devatlasPath]);
       return;
     }
-    handleImageFiles(imageFiles);
+
+    // 2. External OS files/folders -> images use image bubble (when AI CLI supports it),
+    //    all other files (PDF / MD / code / folders / etc.) insert local path or upload to SSH remote!
+    const dropped = Array.from(event.dataTransfer?.files || []);
+    if (!dropped.length) return;
+    const imageFiles = allowImagesRef.current ? dropped.filter(isImageFile) : [];
+    const otherFiles = allowImagesRef.current ? dropped.filter((f) => !isImageFile(f)) : dropped;
+    if (imageFiles.length > 0) {
+      handleImageFiles(imageFiles);
+    }
+    if (otherFiles.length > 0) {
+      handleDroppedGenericFiles(otherFiles);
+    }
   };
 
   // 右键菜单关闭监听（点击空白处或按 Escape 自动收起）
@@ -1292,7 +1371,7 @@ const TerminalView = React.forwardRef(function TerminalView(
           onChange={onFileInputChange}
         />
       )}
-      {allowImages && dragOver && (
+      {dragOver && (
         <div className="terminal-drop-overlay" aria-hidden="true">
           <div className="terminal-drop-card">
             <span className="terminal-drop-icon" aria-hidden="true">
@@ -1317,14 +1396,18 @@ const TerminalView = React.forwardRef(function TerminalView(
               </svg>
             </span>
             <strong className="terminal-drop-title">
-              {canInsertImages
-                ? t('imageBubble.dropToInsert')
-                : t('imageBubble.startTerminalFirst')}
+              {live && !locked
+                ? isEn
+                  ? 'Drop files or images to insert into chat'
+                  : '松开插入文件 / 图片到当前对话'
+                : locked
+                  ? t('imageBubble.terminalLocked')
+                  : t('imageBubble.startTerminalFirst')}
             </strong>
             <span className="terminal-drop-sub">
               {isEn
-                ? 'PNG / JPG / GIF / WebP · pastes the path, never sends it'
-                : '支持 PNG / JPG / GIF / WebP · 粘贴路径且不自动发送'}
+                ? 'Any local file, folder, or Explorer item · pastes path without auto-sending'
+                : '支持任意本地文件、文件夹、图片或左侧文件树拖入 · 仅粘贴路径不自动发送'}
             </span>
           </div>
         </div>

@@ -3,8 +3,10 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const http = require('http');
+const crypto = require('crypto');
 const { spawn } = require('child_process');
-const { app, BrowserWindow, Menu, dialog, ipcMain, nativeTheme, screen, shell } = require('electron');
+const { app, BrowserWindow, Menu, dialog, ipcMain, nativeImage, nativeTheme, screen, shell } = require('electron');
 const { hydrateEnvironment } = require('./env');
 
 // Hydrate login-shell PATH & locale before starting the backend server
@@ -379,6 +381,75 @@ function registerIpcHandlers() {
     try {
       return spawnNewWindow(opts || {});
     } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  });
+
+  // Native OS drag-out download (works for both local AND SSH remote files via local gateway)
+  ipcMain.handle('devatlas:start-file-drag', async (event, opts = {}) => {
+    const rawUrl = String(opts?.url || '').trim();
+    const rawName = path.basename(String(opts?.filename || 'download.bin').trim()) || 'download.bin';
+    const safeName = rawName.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
+    if (!rawUrl || !/^http:\/\/127\.0\.0\.1:\d+\/api\/files\/raw\?/i.test(rawUrl)) {
+      return { ok: false, error: '无效的拖出文件地址' };
+    }
+    const MAX_DRAG_BYTES = 50 * 1024 * 1024; // 50 MB safety cap
+    const dragDir = path.join(os.tmpdir(), 'devatlas-drag', crypto.randomBytes(4).toString('hex'));
+    const destPath = path.join(dragDir, safeName);
+    try {
+      fs.mkdirSync(dragDir, { recursive: true });
+      await new Promise((resolve, reject) => {
+        const req = http.get(rawUrl, (res) => {
+          if (res.statusCode !== 200) {
+            res.resume();
+            reject(new Error(`拉取文件失败 (HTTP ${res.statusCode})`));
+            return;
+          }
+          const len = Number(res.headers['content-length'] || 0);
+          if (len > MAX_DRAG_BYTES) {
+            res.destroy();
+            reject(new Error('文件超过 50 MB 拖出上限，请使用直接下载'));
+            return;
+          }
+          let total = 0;
+          const out = fs.createWriteStream(destPath);
+          out.on('error', reject);
+          res.on('data', (chunk) => {
+            total += chunk.length;
+            if (total > MAX_DRAG_BYTES) {
+              req.destroy();
+              out.destroy();
+              reject(new Error('文件超过 50 MB 拖出上限，请使用直接下载'));
+            }
+          });
+          res.on('error', reject);
+          res.pipe(out);
+          out.on('finish', resolve);
+        });
+        req.on('error', reject);
+      });
+
+      let icon = nativeImage.createEmpty();
+      const iconPath = resolveAppIcon();
+      if (iconPath) {
+        try {
+          const loaded = nativeImage.createFromPath(iconPath);
+          if (!loaded.isEmpty()) icon = loaded.resize({ width: 32, height: 32 });
+        } catch {}
+      }
+      event.sender.startDrag({ file: destPath, icon });
+      // Clean up temporary drag file after 5 minutes
+      const timer = setTimeout(() => {
+        try {
+          fs.rmSync(dragDir, { recursive: true, force: true });
+        } catch {}
+      }, 5 * 60 * 1000);
+      if (typeof timer.unref === 'function') timer.unref();
+      return { ok: true, file: destPath };
+    } catch (err) {
+      try {
+        fs.rmSync(dragDir, { recursive: true, force: true });
+      } catch {}
       return { ok: false, error: err?.message || String(err) };
     }
   });

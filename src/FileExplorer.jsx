@@ -59,8 +59,11 @@ export default function FileExplorer({
   const [renameDraft, setRenameDraft] = useState('');
   const [ctxMenu, setCtxMenu] = useState(null); // { x, y, entry }
   const [selectedDir, setSelectedDir] = useState('');
+  const [dropTargetDir, setDropTargetDir] = useState(null); // null = not dragging external files, '' = root, 'sub/dir' = folder
+  const [uploadingDrop, setUploadingDrop] = useState(false);
   const uploadInputRef = useRef(null);
   const searchTimerRef = useRef(null);
+  const isDesktop = Boolean(typeof window !== 'undefined' && window.devatlasDesktop?.isDesktop);
 
   const loadDir = useCallback(
     async (relPath = '', opts = {}) => {
@@ -252,24 +255,62 @@ export default function FileExplorer({
     }
   };
 
-  const handleUploadChange = async (event) => {
-    const fileList = Array.from(event.target.files || []);
-    event.target.value = '';
-    if (!fileList.length) return;
+  const uploadFilesToDir = async (targetDir, fileList) => {
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+    setUploadingDrop(true);
     try {
-      for (const file of fileList) {
-        await api.uploadWorkspaceFile(selectedDir || '', file);
+      for (const file of files) {
+        await api.uploadWorkspaceFile(targetDir || '', file);
       }
-      await loadDir(selectedDir || '');
+      await loadDir(targetDir || '');
+      if (targetDir) setExpanded((prev) => new Set(prev).add(targetDir));
       onNotify?.(
         isEn
-          ? `Uploaded ${fileList.length} file(s)`
-          : `已上传 ${fileList.length} 个文件到 ${selectedDir || '根目录'}`,
+          ? `Uploaded ${files.length} file(s) to ${targetDir || 'root'}`
+          : `已上传 ${files.length} 个文件到「${targetDir || '根目录'}」`,
         'ok'
       );
     } catch (err) {
       onNotify?.(err.message || '上传失败', 'error');
+    } finally {
+      setUploadingDrop(false);
     }
+  };
+
+  const handleUploadChange = async (event) => {
+    const fileList = Array.from(event.target.files || []);
+    event.target.value = '';
+    if (!fileList.length) return;
+    await uploadFilesToDir(selectedDir || '', fileList);
+  };
+
+  const isExternalFileDrag = (dataTransfer) => {
+    if (!dataTransfer) return false;
+    const types = Array.from(dataTransfer.types || []);
+    if (types.includes('application/x-devatlas-path')) return false;
+    return types.includes('Files');
+  };
+
+  const triggerNativeDragOut = (entry, event) => {
+    if (!entry || entry.isDir) return;
+    const absUrl = `${window.location.origin}${api.rawFileUrl(entry.relPath, { download: true })}`;
+    if (isDesktop && typeof window.devatlasDesktop?.startFileDrag === 'function') {
+      event.preventDefault();
+      event.stopPropagation();
+      window.devatlasDesktop
+        .startFileDrag({ url: absUrl, filename: entry.name })
+        .then((res) => {
+          if (res && res.ok === false && res.error) {
+            onNotify?.(res.error, 'error');
+          }
+        })
+        .catch(() => {});
+      return;
+    }
+    try {
+      event.dataTransfer.setData('DownloadURL', `application/octet-stream:${entry.name}:${absUrl}`);
+    } catch {}
   };
 
   const handleCopyPath = async (relPath) => {
@@ -332,12 +373,59 @@ export default function FileExplorer({
           const isExp = entry.isDir && expanded.has(entry.relPath);
           const isActive = !entry.isDir && activeFilePath === entry.relPath;
           const isRenaming = renamingPath === entry.relPath;
+          const isDropTarget = entry.isDir && dropTargetDir === entry.relPath;
+          const downloadHref = !entry.isDir
+            ? api.rawFileUrl(entry.relPath, { download: true })
+            : '';
           return (
             <React.Fragment key={entry.relPath}>
               <div
-                className={`fe-row ${entry.isDir ? 'is-dir' : 'is-file'} ${isActive ? 'is-active' : ''}`}
+                className={`fe-row ${entry.isDir ? 'is-dir' : 'is-file'} ${isActive ? 'is-active' : ''} ${isDropTarget ? 'is-drop-target' : ''}`}
                 style={{ paddingLeft: 8 + depth * 14 }}
                 data-testid={`fe-entry-${entry.relPath}`}
+                draggable={!isRenaming}
+                onDragStart={(e) => {
+                  if (!entry.isDir && e.altKey && isDesktop) {
+                    triggerNativeDragOut(entry, e);
+                    return;
+                  }
+                  e.dataTransfer.effectAllowed = 'copy';
+                  e.dataTransfer.setData('application/x-devatlas-path', entry.relPath);
+                  e.dataTransfer.setData('text/plain', entry.relPath);
+                  if (!entry.isDir) {
+                    const absUrl = `${window.location.origin}${downloadHref}`;
+                    try {
+                      e.dataTransfer.setData(
+                        'DownloadURL',
+                        `application/octet-stream:${entry.name}:${absUrl}`
+                      );
+                    } catch {}
+                  }
+                }}
+                onDragOver={(e) => {
+                  if (!isExternalFileDrag(e.dataTransfer)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  e.dataTransfer.dropEffect = 'copy';
+                  const target = entry.isDir
+                    ? entry.relPath
+                    : entry.relPath.includes('/')
+                      ? entry.relPath.slice(0, entry.relPath.lastIndexOf('/'))
+                      : '';
+                  if (dropTargetDir !== target) setDropTargetDir(target);
+                }}
+                onDrop={(e) => {
+                  if (!isExternalFileDrag(e.dataTransfer)) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  const target = entry.isDir
+                    ? entry.relPath
+                    : entry.relPath.includes('/')
+                      ? entry.relPath.slice(0, entry.relPath.lastIndexOf('/'))
+                      : '';
+                  setDropTargetDir(null);
+                  uploadFilesToDir(target, e.dataTransfer.files);
+                }}
                 onClick={() => {
                   if (entry.isDir) {
                     toggleDir(entry.relPath);
@@ -354,7 +442,7 @@ export default function FileExplorer({
                   e.stopPropagation();
                   setCtxMenu({ x: e.clientX, y: e.clientY, entry });
                 }}
-                title={`${entry.relPath}${entry.isDir ? '' : ` · ${formatBytes(entry.size)}`}`}
+                title={`${entry.relPath}${entry.isDir ? '' : ` · ${formatBytes(entry.size)}`}${!entry.isDir ? (isEn ? ' · Drag into chat to insert path, or drag ⤓ to desktop to download' : ' · 拖入对话插路径；拖右侧 ⤓ 到桌面下载') : ''}`}
               >
                 <span className="fe-caret">{entry.isDir ? (isExp ? '▾' : '▸') : ''}</span>
                 <span className="fe-icon">{fileIconFor(entry)}</span>
@@ -378,6 +466,23 @@ export default function FileExplorer({
                   <span className={`fe-git is-${entry.gitStatus === '?' ? 'U' : entry.gitStatus}`}>
                     {entry.gitStatus === '?' ? 'U' : entry.gitStatus}
                   </span>
+                )}
+                {!entry.isDir && !isRenaming && (
+                  <a
+                    className="fe-drag-out"
+                    href={downloadHref}
+                    download={entry.name}
+                    draggable
+                    title={
+                      isEn
+                        ? 'Drag out to desktop/folder to download (or click to download)'
+                        : '拖出到桌面/文件夹下载（点击直接下载）'
+                    }
+                    onClick={(e) => e.stopPropagation()}
+                    onDragStart={(e) => triggerNativeDragOut(entry, e)}
+                  >
+                    ⤓
+                  </a>
                 )}
               </div>
               {isExp && renderDirEntries(entry.relPath, depth + 1)}
@@ -500,7 +605,39 @@ export default function FileExplorer({
         </div>
       </header>
 
-      <div className="fe-tree" data-testid="fe-tree">
+      <div
+        className={`fe-tree ${dropTargetDir !== null ? 'is-drop-over' : ''}`}
+        data-testid="fe-tree"
+        onDragOver={(e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'copy';
+          if (dropTargetDir === null) setDropTargetDir('');
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget)) {
+            setDropTargetDir(null);
+          }
+        }}
+        onDrop={(e) => {
+          if (!isExternalFileDrag(e.dataTransfer)) return;
+          e.preventDefault();
+          const target = dropTargetDir || '';
+          setDropTargetDir(null);
+          uploadFilesToDir(target, e.dataTransfer.files);
+        }}
+      >
+        {(dropTargetDir !== null || uploadingDrop) && (
+          <div className="fe-drop-banner">
+            {uploadingDrop
+              ? isEn
+                ? '⬆ Uploading files…'
+                : '⬆ 正在上传文件…'
+              : isEn
+                ? `⬇ Drop to upload into /${dropTargetDir || ''}`
+                : `⬇ 松开上传到「${dropTargetDir || '根目录'}」`}
+          </div>
+        )}
         {query.trim() ? (
           searching ? (
             <div className="fe-loading">{isEn ? 'Searching…' : '搜索中…'}</div>

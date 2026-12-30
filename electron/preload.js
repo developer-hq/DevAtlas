@@ -1,6 +1,6 @@
 'use strict';
 
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 let appVersion = '1.0.0';
 try {
@@ -21,6 +21,15 @@ contextBridge.exposeInMainWorld('devatlasDesktop', {
   pickDirectory: (opts = {}) => ipcRenderer.invoke('devatlas:pick-directory', opts || {}),
   openNewWindow: (opts = {}) => ipcRenderer.invoke('devatlas:open-new-window', opts || {}),
   openPath: (dirPath) => ipcRenderer.invoke('devatlas:open-path', dirPath),
+  getPathForFile: (file) => {
+    try {
+      if (webUtils && typeof webUtils.getPathForFile === 'function') {
+        return webUtils.getPathForFile(file) || '';
+      }
+    } catch {}
+    return (file && typeof file.path === 'string' ? file.path : '') || '';
+  },
+  startFileDrag: (opts = {}) => ipcRenderer.invoke('devatlas:start-file-drag', opts || {}),
   setTitle: (title) => {
     if (typeof title === 'string' && title.trim()) {
       ipcRenderer.send('devatlas:set-title', title.trim());
