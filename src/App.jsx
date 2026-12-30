@@ -338,6 +338,10 @@ export default function App() {
   const startingIdsRef = useRef(new Set());
   const manualStoppedRef = useRef(new Set());
   const autoStartedMasterRef = useRef(new Set());
+  const bootingAutoSshRef = useRef(
+    typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search || '').has('autoSsh')
+  );
   // 语言同步：URL ?lang= 永远优先；用户手动切换过就不再被项目设置覆盖。
   const langTouchedRef = useRef(false);
   const settingsLangSyncedRef = useRef(false);
@@ -664,6 +668,7 @@ export default function App() {
       setSelectedMasterAgentId('master-chat');
       manualStoppedRef.current.clear();
       autoStartedMasterRef.current.clear();
+      setMasterEpoch((v) => v + 1);
       setPreviewTabs([]);
       setActivePreviewPath('');
       setSelectedNodeId(null);
@@ -808,6 +813,7 @@ export default function App() {
     api
       .connectSsh({ ...sshPayload, stopRunning: true })
       .then((res) => {
+        bootingAutoSshRef.current = false;
         if (res?.session) {
           setSshStatus((prev) => ({ ...prev, connected: true, session: res.session }));
         }
@@ -815,6 +821,7 @@ export default function App() {
         applyWorkspaceSwitchRef.current?.({ workspace: res?.workspace });
       })
       .catch((err) => {
+        bootingAutoSshRef.current = false;
         notify(err?.message || '新窗口连接 SSH 失败', 'error');
       });
   }, [notify]);
@@ -1010,11 +1017,12 @@ export default function App() {
           } catch {}
         }
       };
-      socket.onclose = () => {
+      socket.onclose = (ev) => {
         if (disposed) return;
         setConnected(false);
-        attempts += 1;
-        retry = window.setTimeout(connect, Math.min(6000, 500 * attempts));
+        const fastSwitch = ev && ev.code === 4001;
+        attempts = fastSwitch ? 0 : attempts + 1;
+        retry = window.setTimeout(connect, fastSwitch ? 80 : Math.min(6000, 500 * attempts));
       };
       socket.onerror = () => {
         try {
@@ -1885,6 +1893,7 @@ export default function App() {
   // 首次打开或切回右侧「主 Chat」面板时，自动激活当前选中的主控 / 入口对话。
   useEffect(() => {
     if (!state || !inspectorOpen || rightTab !== 'master') return;
+    if (bootingAutoSshRef.current) return;
     const targetId = selectedMasterAgentId || masterId;
     if (manualStoppedRef.current.has(targetId) || autoStartedMasterRef.current.has(targetId)) {
       return;

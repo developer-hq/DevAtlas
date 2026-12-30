@@ -10,6 +10,17 @@ const { hydrateEnvironment } = require('./env');
 // Hydrate login-shell PATH & locale before starting the backend server
 hydrateEnvironment();
 
+// Guard against transient non-fatal stream/socket errors (e.g. EPERM on rotated log
+// files or EPIPE/ECONNRESET on SSH tunnels) crashing the Electron main process.
+process.on('uncaughtException', (err) => {
+  const code = err && err.code;
+  if (['EPERM', 'ENOENT', 'EBUSY', 'EPIPE', 'ECONNRESET', 'ECONNABORTED'].includes(code)) {
+    console.error('[DevAtlas] Non-fatal main process I/O error:', err.message);
+    return;
+  }
+  console.error('[DevAtlas] Uncaught exception:', err);
+});
+
 // Multi-window support (VS Code style): each DevAtlas window runs its own isolated
 // backend server on an auto-assigned port so users can keep multiple local projects
 // and SSH remote servers open side-by-side simultaneously.

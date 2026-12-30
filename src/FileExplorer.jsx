@@ -100,14 +100,23 @@ export default function FileExplorer({
     }
   }, [expanded, loadDir]);
 
-  // Reload root whenever explorer opens, workspace changes, or filter toggles
+  // Reload root whenever explorer opens, workspace changes, SSH connects, or filter toggles
   useEffect(() => {
     if (!open) return;
     setTreeCache({});
     setExpanded(new Set(['']));
     setSelectedDir('');
     loadDir('', { hidden: showHidden, ignored: showIgnored });
-  }, [open, projectRoot, sshSession?.id, showHidden, showIgnored, loadDir]);
+  }, [
+    open,
+    projectRoot,
+    sshSession?.id,
+    sshSession?.status,
+    sshSession?.remoteRoot,
+    showHidden,
+    showIgnored,
+    loadDir,
+  ]);
 
   // Debounced filename search
   useEffect(() => {

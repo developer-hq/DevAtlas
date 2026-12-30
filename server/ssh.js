@@ -368,19 +368,47 @@ function runSshCommand(target, remoteCmd, { stdinBuffer = null, timeoutMs = 2500
 function collectRuntimeDepNames(rootNodeModules, roots = ['express', 'ws']) {
   const visited = new Set();
   const queue = [...roots];
+
+  function enqueueDepsFromPkgDir(pkgDir) {
+    const pkgJsonPath = path.join(pkgDir, 'package.json');
+    if (fs.existsSync(pkgJsonPath)) {
+      try {
+        const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
+        for (const map of [pkg.dependencies, pkg.optionalDependencies]) {
+          if (!map || typeof map !== 'object') continue;
+          for (const dep of Object.keys(map)) {
+            if (!visited.has(dep) && dep !== 'node-pty') queue.push(dep);
+          }
+        }
+      } catch {}
+    }
+    // Also walk any nested `node_modules/` inside this package (e.g. side-channel/node_modules/side-channel-map)
+    // so hoisted dependencies required by nested packages are never missed!
+    const nestedNm = path.join(pkgDir, 'node_modules');
+    if (fs.existsSync(nestedNm)) {
+      try {
+        for (const entry of fs.readdirSync(nestedNm)) {
+          if (entry.startsWith('.')) continue;
+          const entryPath = path.join(nestedNm, entry);
+          if (entry.startsWith('@')) {
+            for (const sub of fs.readdirSync(entryPath)) {
+              enqueueDepsFromPkgDir(path.join(entryPath, sub));
+            }
+          } else {
+            enqueueDepsFromPkgDir(entryPath);
+          }
+        }
+      } catch {}
+    }
+  }
+
   while (queue.length) {
     const pkgName = queue.shift();
     if (!pkgName || visited.has(pkgName) || pkgName === 'node-pty') continue;
-    const pkgJsonPath = path.join(rootNodeModules, pkgName, 'package.json');
-    if (!fs.existsSync(pkgJsonPath)) continue;
+    const pkgDir = path.join(rootNodeModules, pkgName);
+    if (!fs.existsSync(path.join(pkgDir, 'package.json'))) continue;
     visited.add(pkgName);
-    try {
-      const pkg = JSON.parse(fs.readFileSync(pkgJsonPath, 'utf8'));
-      const deps = pkg.dependencies || {};
-      for (const dep of Object.keys(deps)) {
-        if (!visited.has(dep)) queue.push(dep);
-      }
-    } catch {}
+    enqueueDepsFromPkgDir(pkgDir);
   }
   return Array.from(visited);
 }
@@ -754,56 +782,142 @@ print(json.dumps({"current": cur, "parent": parent, "roots": roots, "entries": e
             ? `${probe.home.replace(/\/+$/, '')}/${remoteRoot.slice(2)}`
             : remoteRoot;
 
-      // 2. Check if matching version of remote server is already installed; if not, upload bundle
-      const remoteDir = `${probe.home.replace(/\/+$/, '')}/${SERVER_REMOTE_DIR}/${pkgVersion}`;
+      // 2. Single install under ~/.devatlas-server/current (VS Code style: install once in ~,
+      //    auto-update in place on version bump, and clean up legacy versioned folders).
+      const remoteBase = `${probe.home.replace(/\/+$/, '')}/${SERVER_REMOTE_DIR}`;
+      const remoteDir = `${remoteBase}/current`;
+      const versionFile = `${remoteDir}/.version`;
       const markerCheck = await runSshCommand(
         target,
-        `test -f ${shellQuote(`${remoteDir}/server/index.js`)} && test -d ${shellQuote(`${remoteDir}/node_modules/express`)} && echo OK || echo NEED`,
+        `if [ -f ${shellQuote(versionFile)} ] && [ "$(cat ${shellQuote(versionFile)} 2>/dev/null)" = ${shellQuote(pkgVersion)} ] && [ -f ${shellQuote(`${remoteDir}/server/index.js`)} ] && [ -d ${shellQuote(`${remoteDir}/node_modules/express`)} ]; then echo OK; else echo NEED; fi`,
         { timeoutMs: 15000 }
       );
       if (!markerCheck.stdout.includes('OK')) {
         const tarball = await createRemoteServerTarball();
-        const deployRes = await runSshCommand(
-          target,
-          `mkdir -p ${shellQuote(remoteDir)} && tar -xzf - -C ${shellQuote(remoteDir)}`,
-          { stdinBuffer: tarball, timeoutMs: 60000 }
-        );
+        const deployCmd = [
+          `mkdir -p ${shellQuote(remoteBase)}`,
+          `rm -rf ${shellQuote(`${remoteDir}.next`)}`,
+          `mkdir -p ${shellQuote(`${remoteDir}.next`)}`,
+          `tar -xzf - -C ${shellQuote(`${remoteDir}.next`)}`,
+          `printf '%s' ${shellQuote(pkgVersion)} > ${shellQuote(`${remoteDir}.next/.version`)}`,
+          `rm -rf ${shellQuote(remoteDir)}`,
+          `mv ${shellQuote(`${remoteDir}.next`)} ${shellQuote(remoteDir)}`,
+          // Clean up any legacy ~/.devatlas-server/1.x.x version directories so ~ stays clean
+          `for d in ${shellQuote(remoteBase)}/[0-9]*; do [ -d "$d" ] && rm -rf "$d"; done`,
+        ].join(' && ');
+        const deployRes = await runSshCommand(target, deployCmd, {
+          stdinBuffer: tarball,
+          timeoutMs: 60000,
+        });
         if (deployRes.code !== 0) {
           throw new Error(deployRes.stderr.trim() || `部署远端 DevAtlas Server 失败（code ${deployRes.code}）`);
         }
       }
 
-      // 3. Launch remote DevAtlas server (ephemeral loopback port + auth token)
-      const token = crypto.randomBytes(24).toString('hex');
-      const readyFile = `/tmp/devatlas-remote-${sessionId.slice(0, 8)}.json`;
-      const logFile = `/tmp/devatlas-remote-${sessionId.slice(0, 8)}.log`;
+      // 3. Reuse existing healthy remote daemon for this project root (preserves live remote
+      //    AI terminals across disconnects/reconnects) or launch a singleton daemon cleanly.
+      const rootHash = crypto.createHash('sha1').update(resolvedRoot).digest('hex').slice(0, 12);
+      const daemonDir = `${remoteBase}/daemons`;
+      const daemonFile = `${daemonDir}/${rootHash}.json`;
+      const logFile = `${daemonDir}/${rootHash}.log`;
+      const newToken = crypto.randomBytes(24).toString('hex');
+      const readyFile = `${daemonDir}/${rootHash}.ready.json`;
       const nodeBin = probe.nodePath || 'node';
-      const launchCmd = [
-        REMOTE_PATH_PREAMBLE,
-        `mkdir -p ${shellQuote(resolvedRoot)}`,
-        `rm -f ${shellQuote(readyFile)}`,
-        `nohup env DEVATLAS_REMOTE_MODE=1 DEVATLAS_REMOTE_TOKEN=${shellQuote(token)} DEVATLAS_READY_FILE=${shellQuote(readyFile)} PORT=0 HOST=127.0.0.1 ${shellQuote(nodeBin)} ${shellQuote(`${remoteDir}/server/index.js`)} --prod --remote-root ${shellQuote(resolvedRoot)} > ${shellQuote(logFile)} 2>&1 < /dev/null &`,
-        `i=0`,
-        `while [ ! -s ${shellQuote(readyFile)} ] && [ $i -lt 100 ]; do sleep 0.2 2>/dev/null || sleep 1; i=$((i+1)); done`,
-        `if [ -s ${shellQuote(readyFile)} ]; then cat ${shellQuote(readyFile)}; else echo "ERR:$(tail -n 30 ${shellQuote(logFile)} 2>/dev/null)"; exit 1; fi`,
-      ].join('\n');
 
-      const launchRes = await runSshCommand(target, 'sh -s', {
-        stdinBuffer: Buffer.from(`${launchCmd}\n`, 'utf8'),
-        timeoutMs: 30000,
-      });
-      if (launchRes.code !== 0) {
-        throw new Error(
-          launchRes.stdout.trim() || launchRes.stderr.trim() || '启动远端 DevAtlas Server 失败'
-        );
+      const reuseCheckPy = `
+import json, os, signal, socket, sys
+f = sys.argv[1]
+want_ver = sys.argv[2]
+if not os.path.isfile(f):
+    sys.exit(1)
+try:
+    d = json.load(open(f, 'r', encoding='utf-8'))
+except Exception:
+    sys.exit(1)
+pid = int(d.get('pid') or 0)
+port = int(d.get('port') or 0)
+token = str(d.get('token') or '')
+ver = str(d.get('version') or '')
+if pid <= 0 or port <= 0 or not token:
+    sys.exit(1)
+try:
+    os.kill(pid, 0)
+except Exception:
+    sys.exit(1)
+if ver != want_ver:
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except Exception:
+        pass
+    sys.exit(1)
+try:
+    s = socket.create_connection(('127.0.0.1', port), timeout=1.5)
+    s.close()
+except Exception:
+    sys.exit(1)
+print(json.dumps({'reused': True, 'port': port, 'pid': pid, 'token': token}))
+`.trim();
+
+      let remoteMeta = null;
+      let token = newToken;
+      const reuseRes = await runSshCommand(
+        target,
+        `python3 - ${shellQuote(daemonFile)} ${shellQuote(pkgVersion)}`,
+        { stdinBuffer: Buffer.from(`${reuseCheckPy}\n`, 'utf8'), timeoutMs: 12000 }
+      );
+      if (reuseRes.code === 0 && reuseRes.stdout.trim()) {
+        try {
+          const reused = JSON.parse(reuseRes.stdout.trim());
+          if (reused && reused.reused && reused.port && reused.token) {
+            remoteMeta = reused;
+            token = reused.token;
+          }
+        } catch {}
       }
 
-      let remoteMeta;
-      try {
-        remoteMeta = JSON.parse(launchRes.stdout.trim());
-      } catch {
-        throw new Error(`解析远端服务启动信息失败：${launchRes.stdout.slice(0, 300)}`);
+      if (!remoteMeta) {
+        const launchCmd = [
+          REMOTE_PATH_PREAMBLE,
+          `mkdir -p ${shellQuote(resolvedRoot)} ${shellQuote(daemonDir)}`,
+          `rm -f ${shellQuote(readyFile)}`,
+          `nohup env DEVATLAS_REMOTE_MODE=1 DEVATLAS_REMOTE_TOKEN=${shellQuote(token)} DEVATLAS_READY_FILE=${shellQuote(readyFile)} PORT=0 HOST=127.0.0.1 ${shellQuote(nodeBin)} ${shellQuote(`${remoteDir}/server/index.js`)} --prod --remote-root ${shellQuote(resolvedRoot)} > ${shellQuote(logFile)} 2>&1 < /dev/null &`,
+          `i=0`,
+          `while [ ! -s ${shellQuote(readyFile)} ] && [ $i -lt 100 ]; do sleep 0.2 2>/dev/null || sleep 1; i=$((i+1)); done`,
+          `if [ -s ${shellQuote(readyFile)} ]; then cat ${shellQuote(readyFile)}; else echo "ERR:$(tail -n 30 ${shellQuote(logFile)} 2>/dev/null)"; exit 1; fi`,
+        ].join('\n');
+
+        const launchRes = await runSshCommand(target, 'sh -s', {
+          stdinBuffer: Buffer.from(`${launchCmd}\n`, 'utf8'),
+          timeoutMs: 30000,
+        });
+        if (launchRes.code !== 0) {
+          throw new Error(
+            launchRes.stdout.trim() || launchRes.stderr.trim() || '启动远端 DevAtlas Server 失败'
+          );
+        }
+
+        try {
+          remoteMeta = JSON.parse(launchRes.stdout.trim());
+        } catch {
+          throw new Error(`解析远端服务启动信息失败：${launchRes.stdout.slice(0, 300)}`);
+        }
+
+        // Persist singleton daemon record for future fast reuse
+        const daemonRecord = JSON.stringify({
+          pid: remoteMeta.pid,
+          port: remoteMeta.port,
+          token,
+          version: pkgVersion,
+          root: resolvedRoot,
+          startedAt: new Date().toISOString(),
+        });
+        await runSshCommand(
+          target,
+          `mkdir -p ${shellQuote(daemonDir)} && cat > ${shellQuote(daemonFile)} && chmod 600 ${shellQuote(daemonFile)}`,
+          { stdinBuffer: Buffer.from(`${daemonRecord}\n`, 'utf8'), timeoutMs: 10000 }
+        ).catch(() => {});
       }
+
       const remotePort = Number(remoteMeta.port);
       if (!remotePort) throw new Error('远端服务未返回有效监听端口');
 
@@ -1121,6 +1235,7 @@ print(json.dumps(sorted(ports.values(), key=lambda x: x["port"])))
 
 module.exports = {
   createSshManager,
+  createRemoteServerTarball,
   parseSshConfig,
   listSshConfigHosts,
   upsertSshConfigHost,

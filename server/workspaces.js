@@ -305,6 +305,14 @@ function readRegistry() {
     for (let i = 0; i < rawList.length; i += 1) {
       const entry = normalizeWorkspaceEntry(rawList[i], i);
       if (!entry) continue;
+      // Auto-prune vanished temporary test directories from Temp/tmp so they never pollute the switcher
+      if (
+        entry.kind !== 'ssh' &&
+        /[\\/](?:temp|tmp)[\\/]devatlas-/i.test(entry.root) &&
+        !isDir(entry.root)
+      ) {
+        continue;
+      }
       const key = entry.kind === 'ssh' ? sshWorkspaceKey(entry.ssh) : pathKey(entry.root);
       if (seenRoots.has(key)) continue;
       seenRoots.add(key);

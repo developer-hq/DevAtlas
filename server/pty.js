@@ -307,7 +307,14 @@ function createManager({
           fs.renameSync(file, `${file}.1`);
         }
       } catch {}
-      return fs.createWriteStream(file, { flags: 'a' });
+      const stream = fs.createWriteStream(file, { flags: 'a' });
+      stream.on('error', (err) => {
+        console.error('[pty] log stream error:', err.message);
+        try {
+          stream.destroy();
+        } catch {}
+      });
+      return stream;
     } catch (error) {
       console.error('[pty] log open failed:', error.message);
       return null;
