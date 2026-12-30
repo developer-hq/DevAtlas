@@ -277,6 +277,7 @@ const TerminalView = React.forwardRef(function TerminalView(
   // 事件监听器在 useEffect([convId]) 内长期存活：用 ref 读取最新 props，
   // 避免为了同步 cliType / live / disabled 而重建 WebSocket 与 PTY。
   const convIdRef = useRef(convId);
+  const liveRef = useRef(live);
   const allowImagesRef = useRef(allowImages);
   const canInsertImagesRef = useRef(canInsertImages);
   const disabledRef = useRef(disabled);
@@ -285,6 +286,7 @@ const TerminalView = React.forwardRef(function TerminalView(
   // the xterm instance / PTY socket whenever the language changes.
   const tRef = useRef(t);
   convIdRef.current = convId;
+  liveRef.current = live;
   allowImagesRef.current = allowImages;
   canInsertImagesRef.current = canInsertImages;
   disabledRef.current = disabled;
@@ -1055,7 +1057,7 @@ const TerminalView = React.forwardRef(function TerminalView(
       .filter(Boolean);
     if (!list.length) return;
     const send = sendRef.current;
-    if (!send || !liveRef.current || lockedRef.current) {
+    if (!send || !liveRef.current || disabledRef.current) {
       notifyCannotInsert();
       return;
     }
@@ -1076,7 +1078,7 @@ const TerminalView = React.forwardRef(function TerminalView(
   const handleDroppedGenericFiles = useCallback(
     async (fileList) => {
       if (!fileList || !fileList.length) return;
-      if (!liveRef.current || lockedRef.current) {
+      if (!liveRef.current || disabledRef.current) {
         notifyCannotInsert();
         return;
       }
@@ -1118,7 +1120,7 @@ const TerminalView = React.forwardRef(function TerminalView(
     if (!hasDroppable(event.dataTransfer)) return;
     event.preventDefault();
     event.stopPropagation();
-    event.dataTransfer.dropEffect = liveRef.current && !lockedRef.current ? 'copy' : 'none';
+    event.dataTransfer.dropEffect = liveRef.current && !disabledRef.current ? 'copy' : 'none';
   };
 
   const onStageDragLeave = (event) => {
@@ -1404,11 +1406,11 @@ const TerminalView = React.forwardRef(function TerminalView(
               </svg>
             </span>
             <strong className="terminal-drop-title">
-              {live && !locked
+              {live && !disabled
                 ? isEn
                   ? 'Drop files or images to insert into chat'
                   : '松开插入文件 / 图片到当前对话'
-                : locked
+                : disabled
                   ? t('imageBubble.terminalLocked')
                   : t('imageBubble.startTerminalFirst')}
             </strong>

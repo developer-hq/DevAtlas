@@ -663,6 +663,12 @@ export default function FileExplorer({
                 <div
                   key={entry.relPath}
                   className={`fe-row is-search ${activeFilePath === entry.relPath ? 'is-active' : ''}`}
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.effectAllowed = 'copy';
+                    e.dataTransfer.setData('application/x-devatlas-path', entry.relPath);
+                    e.dataTransfer.setData('text/plain', entry.relPath);
+                  }}
                   onClick={() => {
                     if (!entry.isDir) onOpenFile?.(entry.relPath);
                   }}
