@@ -7,6 +7,8 @@ const {
   atomicWriteFile,
   readFileStat,
 } = require('../cli/BaseCliProvider');
+const { getLiveSystemPath } = require('../remote-env');
+const { resolveUnpackedPath, resolveNodeExecutable } = require('../runtime-paths');
 
 const INSTALL_HINT_WIN =
   '未找到 Antigravity CLI (agy)。请先安装：irm https://antigravity.google/cli/install.ps1 | iex';
@@ -97,6 +99,11 @@ class AgyDetector {
 
   fromPathLookup() {
     const env = { ...process.env };
+    const livePath = getLiveSystemPath();
+    if (livePath) {
+      env.PATH = livePath;
+      if (process.platform === 'win32') env.Path = livePath;
+    }
     if (process.platform !== 'win32') {
       const extras = [
         path.join(os.homedir(), '.local', 'bin'),
@@ -130,10 +137,17 @@ class AgyDetector {
     if (raw) {
       return path.isAbsolute(raw) || /[\\/]/.test(raw) ? path.resolve(raw) : raw;
     }
+    for (const envKey of ['AGY_CLI_PATH', 'ANTIGRAVITY_CLI_PATH', 'AGY_CLI']) {
+      const val = process.env[envKey];
+      if (val && isUsableBinary(path.resolve(val.trim()))) return path.resolve(val.trim());
+    }
+    // 系统实时 PATH 优先，确保使用系统最新安装的 AGY CLI。
+    const fromPath = this.fromPathLookup();
+    if (fromPath) return fromPath;
     for (const candidate of this.candidates()) {
       if (isUsableBinary(candidate)) return candidate;
     }
-    return this.fromPathLookup();
+    return '';
   }
 
   detect(override) {
@@ -209,26 +223,45 @@ class AgyDetector {
 
   /**
    * 在 ~/.gemini/config/hooks.json 注册/更新唯一的 `devatlas-notify` 项。
-   * 保留文件中所有其它 hooks；仅在 JSON 合法时写入，避免覆盖用户配置。
+   * 包含：
+   *  - Stop: notify-hook.js（分控完成上报）+ master-queue-hook.js（主控收尾有新队列项时续行）
+   *  - PostToolUse: master-queue-hook.js（主控工具调用间隙实时无痛注入分控队列参数）
+   *  - UserPromptSubmit: master-queue-hook.js（唤醒或新提问时注入待消费队列参数）
+   * 所有脚本均自带安全门，非 DevAtlas 或非主控会话立即 exit 0、零副作用。
    */
   ensureNotifyHook() {
     const file = hooksPath();
-    const notifyScript = path
-      .join(__dirname, '..', 'cli', 'notify-hook.js')
-      .replace(/\\/g, '/');
-    const nodePath = String(process.execPath || 'node').replace(/\\/g, '/');
-    const command = `"${nodePath}" "${notifyScript}" --cli agy`;
+    const notifyScript = resolveUnpackedPath('server', 'cli', 'notify-hook.js').replace(/\\/g, '/');
+    const queueHookScript = resolveUnpackedPath('server', 'cli', 'master-queue-hook.js').replace(
+      /\\/g,
+      '/'
+    );
+    const nodePath = String(resolveNodeExecutable() || process.execPath || 'node').replace(
+      /\\/g,
+      '/'
+    );
+    const notifyCmd = `"${nodePath}" "${notifyScript}" --cli agy`;
+    const stopQueueCmd = `"${nodePath}" "${queueHookScript}" --cli agy --event Stop`;
+    const postToolCmd = `"${nodePath}" "${queueHookScript}" --cli agy --event PostToolUse`;
+    const promptQueueCmd = `"${nodePath}" "${queueHookScript}" --cli agy --event UserPromptSubmit`;
     const entry = {
       enabled: true,
       Stop: [
         {
           hooks: [
-            {
-              type: 'command',
-              command,
-              timeout: 10,
-            },
+            { type: 'command', command: notifyCmd, timeout: 10 },
+            { type: 'command', command: stopQueueCmd, timeout: 6 },
           ],
+        },
+      ],
+      PostToolUse: [
+        {
+          hooks: [{ type: 'command', command: postToolCmd, timeout: 6 }],
+        },
+      ],
+      UserPromptSubmit: [
+        {
+          hooks: [{ type: 'command', command: promptQueueCmd, timeout: 6 }],
         },
       ],
     };
@@ -251,7 +284,6 @@ class AgyDetector {
     try {
       config = JSON.parse(fs.readFileSync(file, 'utf8'));
     } catch {
-      // 现有文件不是合法 JSON 时不覆盖，交由用户/DevAtlas 后续处理。
       return { changed: false, reason: 'invalid-json' };
     }
     if (!config || typeof config !== 'object' || Array.isArray(config)) {
@@ -259,7 +291,7 @@ class AgyDetector {
     }
 
     const existing = config[NOTIFY_HOOK_KEY];
-    if (collectStopCommands(existing).includes(command)) {
+    if (existing && JSON.stringify(existing) === JSON.stringify(entry)) {
       return { changed: false, reason: 'already-configured' };
     }
 

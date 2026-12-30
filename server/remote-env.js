@@ -590,7 +590,8 @@ function applySystemEnv(targetEnv, { force = false, includePath = true } = {}) {
     const extraPath = isWin ? probed.winPath : probed.bashPath;
     if (extraPath) {
       const curPath = getEnvCaseAware(env, 'PATH', isWin) || getEnvCaseAware(process.env, 'PATH', isWin) || '';
-      const merged = mergePathStrings(curPath, extraPath, isWin ? ';' : ':');
+      // 系统实时登录 shell / 注册表 PATH 优先于长驻进程的陈旧 PATH，保证命中用户最新更新的 CLI 版本。
+      const merged = mergePathStrings(extraPath, curPath, isWin ? ';' : ':');
       setEnvCaseAware(env, isWin ? 'Path' : 'PATH', merged, isWin);
     }
   }
@@ -606,6 +607,18 @@ function applySystemEnv(targetEnv, { force = false, includePath = true } = {}) {
 
 function applyRemoteBashEnv(targetEnv, options = {}) {
   return applySystemEnv(targetEnv, options);
+}
+
+function getLiveSystemPath({ force = false } = {}) {
+  const isWin = process.platform === 'win32';
+  const sep = isWin ? ';' : ':';
+  const curPath = getEnvCaseAware(process.env, 'PATH', isWin) || '';
+  try {
+    const probed = probeSystemEnv({ force });
+    const livePath = isWin ? probed.winPath : probed.bashPath;
+    if (livePath) return mergePathStrings(livePath, curPath, sep);
+  } catch {}
+  return curPath;
 }
 
 function clearSystemEnvCache() {
@@ -627,6 +640,7 @@ module.exports = {
   probeSystemEnv,
   applySystemEnv,
   applyRemoteBashEnv,
+  getLiveSystemPath,
   clearSystemEnvCache,
   clearRemoteEnvCache: clearSystemEnvCache,
 };

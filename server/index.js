@@ -16,7 +16,7 @@ const images = require('./images');
 const files = require('./files');
 const { createSshManager } = require('./ssh');
 const { createPortWatcher } = require('./port-watcher');
-const { applySystemEnv, redactProxyUrl } = require('./remote-env');
+const { applySystemEnv, clearSystemEnvCache, redactProxyUrl } = require('./remote-env');
 const claude = require('./claude');
 const { registry, normalizeCliType, isValidCliType } = require('./cli/registry');
 const { createCliInstaller } = require('./cli/installer');
@@ -601,6 +601,7 @@ async function startServer(options = {}) {
     registry,
     pty,
     broadcast,
+    hasActiveDispatch: (convId) => Boolean(dispatcher && dispatcher.hasActiveDispatch(convId)),
     onTurnComplete: (payload) => {
       const convId = payload?.convId;
       if (isMasterConv(convId)) {
@@ -1196,7 +1197,10 @@ async function startServer(options = {}) {
   });
 
   app.get('/api/claude', (req, res) => {
-    if (req.query.recheck === '1') claude.clearCache();
+    if (req.query.recheck === '1') {
+      clearSystemEnvCache();
+      claude.clearCache();
+    }
     const info = claude.detect();
     const project = store.get().project;
     const trust = claude.isTrusted(project.root);
@@ -1206,7 +1210,10 @@ async function startServer(options = {}) {
   app.get('/api/clis', (req, res) => {
     const state = store.get();
     const recheck = req.query.recheck === '1';
-    if (recheck) registry.clearAllCaches();
+    if (recheck) {
+      clearSystemEnvCache();
+      registry.clearAllCaches();
+    }
     const result = registry.detectAll(state.settings, {
       recheck,
       projectRoot: state.project.root,
@@ -2164,7 +2171,16 @@ async function startServer(options = {}) {
     res.json({ ok: true, worker: output });
   });
 
-  // SuperAgent 主控持久化回报队列（Control-Plane Interrupt + Data-Plane Selective Pull）
+  // SuperAgent 主控持久化回报队列（Control-Plane Hook 传参 + Data-Plane Selective Pull）
+  app.post('/api/master/queue/hook-poll', (req, res) => {
+    const result = dispatcher.pollQueueForHook({
+      event: asString(req.body?.event, 40).trim() || 'PostToolUse',
+      command: asString(req.body?.command, 800),
+      stopHookActive: Boolean(req.body?.stopHookActive),
+    });
+    res.json(result);
+  });
+
   app.get('/api/master/queue', (req, res) => {
     const state = asString(req.query?.state, 32).trim() || 'unconsumed';
     res.json({ ok: true, ...dispatcher.listQueue({ state }) });

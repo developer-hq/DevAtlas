@@ -16,7 +16,7 @@ function makeSnippet(text, max = 96) {
   const clean = String(text || '')
     .replace(/```[a-zA-Z0-9_+-]*/g, ' ')
     .replace(/^#{1,6}\s*/gm, '')
-    .replace(/[`*_~]+/g, '')
+    .replace(/[`*~]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return '';
@@ -33,6 +33,7 @@ function createNotificationManager({
   pty,
   broadcast,
   onTurnComplete,
+  hasActiveDispatch,
 } = {}) {
   const storeRef = store || require('./store');
   const registryRef = registry || require('./cli/registry').registry;
@@ -183,7 +184,27 @@ function createNotificationManager({
     }
 
     if (!turn.assistantResult && !turn.lastUserPrompt) {
-      return { ok: true, skipped: true };
+      // 如果该会话有正在执行的 SuperAgent 分控派发任务，绝不因为 transcript 延迟落盘而静默吞掉 Stop Hook！
+      let activeDispatch = false;
+      try {
+        activeDispatch = typeof hasActiveDispatch === 'function' && Boolean(hasActiveDispatch(convId));
+      } catch {}
+      if (!activeDispatch) {
+        return { ok: true, skipped: true };
+      }
+      // 尝试从 PTY 尾部抢救简短摘要
+      try {
+        const snap = ptyRef && typeof ptyRef.snapshot === 'function' ? ptyRef.snapshot(convId) : null;
+        const raw = snap && typeof snap.data === 'string' ? snap.data : '';
+        if (raw) {
+          turn.assistantResult = raw
+            .replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')
+            .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+            .replace(/[\r]+/g, '\n')
+            .trim()
+            .slice(-1600);
+        }
+      } catch {}
     }
 
     const now = Date.now();

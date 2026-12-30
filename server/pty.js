@@ -358,6 +358,10 @@ function createManager({
       permissionMode: settings.permissionMode || 'auto',
     };
     const provider = providerFor(conv);
+    // 每次启动前先同步一次实时系统 PATH（10s TTL 缓存），确保 detect() 命中用户刚刚更新的新版 CLI！
+    try {
+      applySystemEnv(process.env, { includePath: true });
+    } catch {}
     const info = provider.detect(provider.getCliOverride(settings));
     if (!info.found) throw new Error(info.hint || `未找到 ${provider.label}`);
 
@@ -689,8 +693,15 @@ function createManager({
       sessions.delete(convId);
       await new Promise((resolve) => setTimeout(resolve, 350));
     }
-    // 重启单个对话时强制失效缓存，立刻读取最新系统环境变量 / 代理 / 登录凭据。
+    // 重启单个对话时强制失效缓存，立刻读取最新系统环境变量 / 代理 / 登录凭据 / 新装 CLI 版本。
     clearSystemEnvCache();
+    try {
+      const foundRestart = store.findConversation(convId);
+      if (foundRestart?.conv) {
+        const prov = providerFor(foundRestart.conv);
+        if (prov && typeof prov.clearCache === 'function') prov.clearCache();
+      }
+    } catch {}
     return start(convId, options);
   }
 

@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const { normalizePathKey, atomicWriteFile } = require('../cli/BaseCliProvider');
+const { getLiveSystemPath } = require('../remote-env');
 
 // Codex CLI 0.173.0 的原生二进制按平台/架构拆分为独立 npm 包。
 // 直接 spawn 原生二进制可以跳过 `.cmd` -> node -> codex.js -> codex.exe 的进程跳转。
@@ -236,8 +237,13 @@ class CodexDetector {
   fromPathLookup() {
     const command = process.platform === 'win32' ? 'where' : 'which';
     const env = { ...process.env };
+    const livePath = getLiveSystemPath();
+    if (livePath) {
+      env.PATH = livePath;
+      if (process.platform === 'win32') env.Path = livePath;
+    }
     if (process.platform !== 'win32') {
-      // GUI / 非登录 shell 启动时 PATH 往往不完整。
+      // 仅补充缺失的兜底目录到末尾，绝不覆盖用户系统 PATH（如 nvm/conda/pnpm）里的最新版本。
       const home = os.homedir();
       const extras = ['/opt/homebrew/bin', '/usr/local/bin', path.join(home, '.local', 'bin')];
       const parts = env.PATH ? env.PATH.split(path.delimiter) : [];
@@ -281,13 +287,21 @@ class CodexDetector {
       const promoted = this.promoteToNative(resolved);
       return isFile(promoted) ? promoted : null;
     }
+    // 1. 显式环境变量优先
+    for (const envPath of [process.env.CODEX_CLI_PATH, process.env.CODEX_CLI]) {
+      if (!envPath) continue;
+      const promoted = this.promoteToNative(path.resolve(envPath));
+      if (isFile(promoted)) return path.resolve(promoted);
+    }
+    // 2. 系统实时 PATH (`which`/`where`) 优先，确保命中与系统终端一致的最新更新版本！
+    const found = this.fromPathLookup();
+    if (found && isFile(found)) return path.resolve(found);
+    // 3. 找不到时才回退到常见固定安装路径扫描
     for (const candidate of this.candidates()) {
       if (!candidate) continue;
       const promoted = this.promoteToNative(candidate);
       if (isFile(promoted)) return path.resolve(promoted);
     }
-    const found = this.fromPathLookup();
-    if (found && isFile(found)) return path.resolve(found);
     return null;
   }
 

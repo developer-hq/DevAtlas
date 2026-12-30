@@ -31,9 +31,11 @@ const WATCHDOG_INTERVAL_MS = 3000;
 const MASTER_COALESCE_MS = 500;
 const INTERRUPT_SETTLE_MS = 450;
 const INTERRUPT_COOLDOWN_MS = 3000;
+const HOOK_GRACE_MS = 1400;
 const TAKE_GRACE_MS = 2000;
 const MIN_TURN_AGE_MS = 250;
 const MAX_BATCH_SIZE = 20;
+const HOOK_CAPABLE_CLIS = new Set(['claude', 'agy']);
 
 const LIVE_PTY = ['waiting', 'running', 'starting'];
 const TERMINAL_GONE = ['exited', 'stopped', 'stopping'];
@@ -62,7 +64,7 @@ function makeSnippet(text, max = 260) {
   const clean = String(text || '')
     .replace(/```[a-zA-Z0-9_+.-]*/g, ' ')
     .replace(/^#{1,6}\s*/gm, '')
-    .replace(/[`*_~]+/g, '')
+    .replace(/[`*~]+/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   if (!clean) return '';
@@ -96,6 +98,7 @@ function createDispatcher(options = {}) {
     masterFlushDelayMs = MASTER_COALESCE_MS,
     interruptSettleMs = INTERRUPT_SETTLE_MS,
     interruptCooldownMs = INTERRUPT_COOLDOWN_MS,
+    hookGraceMs = HOOK_GRACE_MS,
     takeGraceMs = TAKE_GRACE_MS,
     minTurnAgeMs = MIN_TURN_AGE_MS,
   } = options || {};
@@ -138,6 +141,16 @@ function createDispatcher(options = {}) {
   let notifyingMaster = false;
   let lastInterruptAt = 0;
   let lastTakeAt = 0;
+  let firstPendingAt = 0;
+
+  function hasActiveDispatch(convId) {
+    const id = asId(convId);
+    if (!id) return false;
+    if (activeByConv.has(id)) return true;
+    return listDispatches().some(
+      (d) => d && d.targetConvId === id && (d.status === 'running' || d.status === 'starting')
+    );
+  }
 
   function notifySettled() {
     if (typeof onSettled !== 'function') return;
@@ -1416,6 +1429,90 @@ function createDispatcher(options = {}) {
     return lines.join('\n');
   }
 
+  function buildCompactWakeLine(batch, allUnconsumed, { hookCapable = false } = {}) {
+    const en = isEnglish();
+    const preview = batch
+      .slice(0, 3)
+      .map((item) => {
+        const label = item.key || String(item.dispatchId || '').slice(0, 8);
+        return `#${item.seq} ${label}[${item.event}]`;
+      })
+      .join(', ');
+    const more = batch.length > 3 ? ` +${batch.length - 3}` : '';
+    if (en) {
+      return hookCapable
+        ? `[DevAtlas-Queue-Wake] ${batch.length} worker update(s) queued (${preview}${more}; ${allUnconsumed.length} unconsumed). Review the Hook-injected queue parameters or run \`master-ctl.js queue list\` and decide what to pull.`
+        : `[DevAtlas-Queue-Wake] ${batch.length} worker update(s) queued (${preview}${more}; ${allUnconsumed.length} unconsumed). Run \`master-ctl.js queue list\` and \`queue take <seq>\` to pull needed outputs.`;
+    }
+    return hookCapable
+      ? `[DevAtlas-Queue-Wake] 分控回报队列新增 ${batch.length} 条结果（${preview}${more}，共 ${allUnconsumed.length} 条待消费）。请结合 Hook 传入的队列参数或运行 master-ctl.js queue list，自主决定是否拉取处理。`
+      : `[DevAtlas-Queue-Wake] 分控回报队列新增 ${batch.length} 条结果（${preview}${more}，共 ${allUnconsumed.length} 条待消费）。请运行 master-ctl.js queue list 与 queue take <序号> 按需拉取。`;
+  }
+
+  /**
+   * 供主控原生 Hook（PostToolUse / UserPromptSubmit / Stop）实时拉取队列参数：
+   *  - 直接通过 Hook `additionalContext` 或 `Stop decision: block` 传参，零 PTY 粘贴风险！
+   *  - PostToolUse / Stop 仅在存在 `pending` 新条目时触发，避免死循环。
+   *  - UserPromptSubmit 在存在任意待消费条目时注入最新队列索引，保证唤醒或新提问瞬间主控立即可见全部参数。
+   */
+  function pollQueueForHook({ event = 'PostToolUse', command = '', stopHookActive = false } = {}) {
+    const evt = String(event || 'PostToolUse').trim();
+    // 正在执行 queue take / queue dismiss 时不重复回显
+    if (command && /master-ctl(?:\.js)?\s+queue\s+(?:take|dismiss|clear)/i.test(command)) {
+      return { ok: true, hasUpdate: false, unconsumedCount: unconsumedQueueItems().length };
+    }
+
+    const pending = pendingQueueItems();
+    const allUnconsumed = unconsumedQueueItems();
+
+    if (evt === 'Stop' && stopHookActive && !pending.length) {
+      return { ok: true, hasUpdate: false, unconsumedCount: allUnconsumed.length };
+    }
+
+    let targets = [];
+    if (evt === 'UserPromptSubmit') {
+      targets = pending.length ? pending : allUnconsumed;
+    } else {
+      targets = pending;
+    }
+
+    if (!targets.length) {
+      return { ok: true, hasUpdate: false, unconsumedCount: allUnconsumed.length };
+    }
+
+    const now = nowIso();
+    const newlyNotified = [];
+    for (const item of targets) {
+      if (item.state === 'pending') {
+        patchQueueEntry(item.id, { state: 'notified', notifiedAt: now });
+        newlyNotified.push(item);
+      }
+      storeRef.updateDispatch(item.dispatchId, { reportedAt: now });
+      const fresh = findDispatch(item.dispatchId);
+      if (fresh) writeSpillRecord(fresh);
+    }
+    if (newlyNotified.length) {
+      firstPendingAt = 0;
+      saveStore();
+      broadcastQueue({ withState: true });
+      broadcastDispatches({ withState: false });
+    }
+
+    const hookContext = buildQueueNotificationMessage(targets, unconsumedQueueItems(), {
+      interrupted: evt === 'PostToolUse',
+    });
+
+    return {
+      ok: true,
+      hasUpdate: true,
+      event: evt,
+      deliveredCount: targets.length,
+      unconsumedCount: unconsumedQueueItems().length,
+      items: targets,
+      hookContext,
+    };
+  }
+
   function enqueueMasterReport(dispatch, event) {
     if (!dispatch || !dispatch.id) return false;
     const evt = String(event || dispatch.status || 'completed');
@@ -1442,6 +1539,7 @@ function createDispatcher(options = {}) {
       transcriptFile: dispatch.transcriptFile || '',
     });
     if (!entry) return false;
+    if (!firstPendingAt) firstPendingAt = Date.now();
 
     saveStore();
     broadcastQueue({ withState: true });
@@ -1483,13 +1581,15 @@ function createDispatcher(options = {}) {
     const foundMaster = storeRef.findConversation ? storeRef.findConversation(MASTER_CONV_ID) : null;
     if (!foundMaster || !foundMaster.conv || isShellConv(foundMaster.conv)) return false;
 
+    const masterCli = String(foundMaster.conv.cliType || '').trim().toLowerCase();
+    const hookCapable = HOOK_CAPABLE_CLIS.has(masterCli);
+
     notifyingMaster = true;
     try {
       let masterStatus = safeStatusOf(MASTER_CONV_ID);
       let didInterrupt = false;
 
       if (!LIVE_PTY.includes(masterStatus)) {
-        // 主控未启动时自动拉起以接收队列信号（仅在 force 或已启用 autoReport 时）
         try {
           ptyRef.start(MASTER_CONV_ID);
           const ready = await waitForReady(MASTER_CONV_ID, readyTimeoutMs, { afterStart: true });
@@ -1508,7 +1608,16 @@ function createDispatcher(options = {}) {
         if (!canInterrupt) return false;
 
         const now = Date.now();
-        // 防抖保护：主控刚执行 queue take 后短窗口内，或距上次打断不足冷却期时，延迟合并打断
+        // 对支持原生 Hook 传参的 CLI（Claude/AGY），先给短暂 Hook 自然窗口让 PostToolUse/Stop 无痛接管，
+        // 若超过窗口仍未消费（如纯长推理未调工具）再兜底 ESC 礼貌打断。
+        if (!force && hookCapable && hookGraceMs > 0 && firstPendingAt) {
+          const hookWait = Math.max(0, hookGraceMs - (now - firstPendingAt));
+          if (hookWait > 0) {
+            scheduleMasterFlush(hookWait + 60);
+            return false;
+          }
+        }
+
         const takeWait = lastTakeAt ? Math.max(0, takeGraceMs - (now - lastTakeAt)) : 0;
         const coolWait =
           !force && lastInterruptAt
@@ -1520,7 +1629,6 @@ function createDispatcher(options = {}) {
           return false;
         }
 
-        // 礼貌中断主控当前生成轮（ESC 不杀进程、不丢上下文）
         try {
           ptyRef.input(MASTER_CONV_ID, '\x1b');
           didInterrupt = true;
@@ -1531,7 +1639,6 @@ function createDispatcher(options = {}) {
         await waitForInterruptSettle(interruptSettleMs);
       }
 
-      // 经过等待后重新拉取最新未消费集合，将窗口内新入队的项一并合并通知
       const latestPending = pendingQueueItems();
       const latestUnconsumed = unconsumedQueueItems();
       const batch = force
@@ -1541,11 +1648,11 @@ function createDispatcher(options = {}) {
         : latestPending;
       if (!batch.length) return false;
 
-      const message = buildQueueNotificationMessage(batch, latestUnconsumed, {
-        interrupted: didInterrupt,
-      });
+      // 始终使用单行唤醒指令（绝不发多行粘贴块，彻底杜绝 [Pasted text #1 +N lines] 卡死），
+      // 详细队列参数由主控的 UserPromptSubmit / PostToolUse / Stop Hook 原生注入！
+      const wakeMessage = buildCompactWakeLine(batch, latestUnconsumed, { hookCapable });
       const provider = providerFor(foundMaster.conv);
-      const sent = injectInputSteps(MASTER_CONV_ID, provider, message, () => true);
+      const sent = injectInputSteps(MASTER_CONV_ID, provider, wakeMessage, () => true);
       if (!sent) return false;
 
       const now = nowIso();
@@ -1559,6 +1666,7 @@ function createDispatcher(options = {}) {
         const fresh = findDispatch(item.dispatchId);
         if (fresh) writeSpillRecord(fresh);
       }
+      firstPendingAt = 0;
       saveStore();
       broadcastQueue({ withState: true });
       broadcastDispatches({ withState: false });
@@ -2280,6 +2388,7 @@ function createDispatcher(options = {}) {
     clearFinished,
     listDispatches,
     findDispatch,
+    hasActiveDispatch,
     getDispatchDetail,
     getWorkerOutput,
     getSummary,
@@ -2290,6 +2399,7 @@ function createDispatcher(options = {}) {
     dismissQueueItem,
     clearResolvedQueue,
     notifyMasterQueueNow,
+    pollQueueForHook,
     onConvTurnComplete,
     onConvIdle,
     onPtyExit,

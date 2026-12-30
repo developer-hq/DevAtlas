@@ -2,6 +2,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
+const { getLiveSystemPath } = require('../remote-env');
 
 /**
  * Claude Code CLI 探测与信任管理。
@@ -49,8 +50,21 @@ class ClaudeDetector {
   shimTarget(file) {
     try {
       const text = fs.readFileSync(file, 'utf8');
-      const match = text.match(/([A-Za-z]:\\[^"\r\n]*(?:claude\.exe|@anthropic-ai[\\/]claude-code[\\/]cli\.js))/i);
-      return match ? match[1] : null;
+      const patterns = [
+        /((?:[A-Za-z]:[\\/]|%[~]?dp0%[\\/]|\/)[^"\r\n]*?(?:claude\.exe|@anthropic-ai[\\/]claude-code[\\/]cli\.js))/i,
+      ];
+      for (const pattern of patterns) {
+        const match = text.match(pattern);
+        if (!match) continue;
+        let target = match[1];
+        if (/^%[~]?dp0%/i.test(target)) {
+          target = path.join(path.dirname(file), target.replace(/^%[~]?dp0%[\\/]*/i, ''));
+        } else if (!path.isAbsolute(target)) {
+          target = path.resolve(path.dirname(file), target);
+        }
+        if (fs.existsSync(target)) return path.resolve(target);
+      }
+      return null;
     } catch {
       return null;
     }
@@ -60,8 +74,12 @@ class ClaudeDetector {
     try {
       const command = process.platform === 'win32' ? 'where' : 'which';
       const env = { ...process.env };
+      const livePath = getLiveSystemPath();
+      if (livePath) {
+        env.PATH = livePath;
+        if (process.platform === 'win32') env.Path = livePath;
+      }
       if (process.platform !== 'win32') {
-        // GUI / 非登录 shell 启动时 PATH 往往不全，补充 macOS / Linux 常见安装目录。
         const home = os.homedir();
         const extra = [
           '/opt/homebrew/bin',
@@ -69,7 +87,11 @@ class ClaudeDetector {
           path.join(home, '.local', 'bin'),
           path.join(home, '.claude', 'local'),
         ];
-        env.PATH = [env.PATH, ...extra].filter(Boolean).join(path.delimiter);
+        const parts = env.PATH ? env.PATH.split(path.delimiter) : [];
+        for (const dir of extra) {
+          if (!parts.includes(dir)) parts.push(dir);
+        }
+        env.PATH = parts.join(path.delimiter);
       }
       const result = spawnSync(command, ['claude'], {
         encoding: 'utf8',
@@ -119,11 +141,15 @@ class ClaudeDetector {
       if (fs.existsSync(custom) && fs.statSync(custom).isFile()) return path.resolve(custom);
       return null;
     }
+    for (const envPath of [process.env.CLAUDE_CODE_PATH, process.env.CLAUDE_CLI]) {
+      if (envPath && fs.existsSync(envPath)) return path.resolve(envPath);
+    }
+    // 系统实时 PATH 优先，避免命中遗留的旧版本二进制。
+    const found = this.fromPathLookup();
+    if (found && fs.existsSync(found)) return path.resolve(found);
     for (const candidate of this.candidates()) {
       if (candidate && fs.existsSync(candidate)) return path.resolve(candidate);
     }
-    const found = this.fromPathLookup();
-    if (found && fs.existsSync(found)) return path.resolve(found);
     return null;
   }
 

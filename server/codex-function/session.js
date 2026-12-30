@@ -105,10 +105,13 @@ class CodexSessionStrategy {
     // APPEND 到 developer prompt，同时保留 Codex 基础系统提示；绝不使用 model_instructions_file。
     rest.push('-c', `developer_instructions=${JSON.stringify(devInstructions)}`);
 
-    // 会话级 notify hook（agent-turn-complete）。绝不改写 ~/.codex/config.toml。
+    // 会话级 notify hook（agent-turn-complete）。显式传 --server / --token 避免远端环境过滤丢参。
     const nodeExec = resolveNodeExecutable();
     const notifyScript = resolveUnpackedPath('server', 'cli', 'notify-hook.js')
       .replace(/\\/g, '/');
+    const serverUrl =
+      process.env.DEVATLAS_SERVER || `http://127.0.0.1:${process.env.PORT || 5178}`;
+    const remoteToken = String(process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
     const notifyList = [
       String(nodeExec || 'node').replace(/\\/g, '/'),
       notifyScript,
@@ -116,6 +119,9 @@ class CodexSessionStrategy {
       'codex',
       '--conv',
       String(conv?.id || ''),
+      '--server',
+      serverUrl,
+      ...(remoteToken ? ['--token', remoteToken] : []),
     ];
     rest.push('-c', `notify=${JSON.stringify(notifyList)}`);
 

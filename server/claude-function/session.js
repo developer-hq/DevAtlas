@@ -87,12 +87,27 @@ class ClaudeSessionStrategy {
       rest.push('--permission-mode', permMode);
     }
 
-    // 会话级 settings：通过 Stop hook 上报通知。绝不改写 ~/.claude/settings.json。
+    // 会话级 settings：通过 Stop / PostToolUse / UserPromptSubmit hook 原生传参。绝不改写 ~/.claude/settings.json。
+    const serverUrl =
+      process.env.DEVATLAS_SERVER || `http://127.0.0.1:${process.env.PORT || 5178}`;
+    const remoteToken = String(process.env.DEVATLAS_REMOTE_TOKEN || '').trim();
     if (conv.id) {
       const settingsFile = this.hookSettingsFile(conv.id);
       try {
         fs.mkdirSync(store.CONTEXT_DIR, { recursive: true });
-        fs.writeFileSync(settingsFile, JSON.stringify(this.buildHookSettings(conv.id), null, 2), 'utf8');
+        fs.writeFileSync(
+          settingsFile,
+          JSON.stringify(
+            this.buildHookSettings(conv.id, {
+              isMaster: agentRole === 'master',
+              serverUrl,
+              remoteToken,
+            }),
+            null,
+            2
+          ),
+          'utf8'
+        );
         rest.push('--settings', settingsFile);
       } catch {
         // 无法写入 settings 时仍继续启动，只是没有通知 hook。
@@ -151,42 +166,54 @@ class ClaudeSessionStrategy {
     return path.join(store.CONTEXT_DIR, `${String(convId)}.claude-settings.json`);
   }
 
-  buildHookSettings(convId) {
+  buildHookSettings(convId, { isMaster = false, serverUrl = '', remoteToken = '' } = {}) {
     const notifyScript = resolveUnpackedPath('server', 'cli', 'notify-hook.js')
       .replace(/\\/g, '/');
     const guardScript = resolveUnpackedPath('server', 'cli', 'flow-guard-hook.js')
       .replace(/\\/g, '/');
+    const queueHookScript = resolveUnpackedPath('server', 'cli', 'master-queue-hook.js')
+      .replace(/\\/g, '/');
     const nodePath = String(resolveNodeExecutable() || 'node').replace(/\\/g, '/');
-    const command = `"${nodePath}" "${notifyScript}" --cli claude --conv "${String(convId)}"`;
+    const extraArgs = [
+      serverUrl ? `--server "${String(serverUrl).replace(/"/g, '')}"` : '',
+      remoteToken ? `--token "${String(remoteToken).replace(/"/g, '')}"` : '',
+    ]
+      .filter(Boolean)
+      .join(' ');
+    const command = `"${nodePath}" "${notifyScript}" --cli claude --conv "${String(convId)}"${extraArgs ? ` ${extraArgs}` : ''}`;
     const guardCommand = `"${nodePath}" "${guardScript}" --cli claude --conv "${String(convId)}"`;
-    return {
-      hooks: {
-        Stop: [
-          {
-            hooks: [
-              {
-                type: 'command',
-                command,
-                timeout: 10,
-              },
-            ],
-          },
-        ],
-        // 会话级 PreToolUse 护栏：A2A 流控 ask_human_only / 自我递归拦截。
-        PreToolUse: [
-          {
-            matcher: 'Write|Edit|MultiEdit|NotebookEdit|Bash',
-            hooks: [
-              {
-                type: 'command',
-                command: guardCommand,
-                timeout: 8,
-              },
-            ],
-          },
-        ],
-      },
+    const stopHooks = [{ type: 'command', command, timeout: 10 }];
+    const hooks = {
+      Stop: [{ hooks: stopHooks }],
+      // 会话级 PreToolUse 护栏：A2A 流控 ask_human_only / 自我递归拦截。
+      PreToolUse: [
+        {
+          matcher: 'Write|Edit|MultiEdit|NotebookEdit|Bash',
+          hooks: [
+            {
+              type: 'command',
+              command: guardCommand,
+              timeout: 8,
+            },
+          ],
+        },
+      ],
     };
+    if (isMaster) {
+      const qBase = `"${nodePath}" "${queueHookScript}" --role master --cli claude --conv "${String(convId)}"${extraArgs ? ` ${extraArgs}` : ''}`;
+      stopHooks.push({ type: 'command', command: `${qBase} --event Stop`, timeout: 6 });
+      hooks.PostToolUse = [
+        {
+          hooks: [{ type: 'command', command: `${qBase} --event PostToolUse`, timeout: 6 }],
+        },
+      ];
+      hooks.UserPromptSubmit = [
+        {
+          hooks: [{ type: 'command', command: `${qBase} --event UserPromptSubmit`, timeout: 6 }],
+        },
+      ];
+    }
+    return { hooks };
   }
 
   cleanupConversation(convId) {
