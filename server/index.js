@@ -166,9 +166,82 @@ function findBareFileInDir(rootDir, basename, maxDepth = 4, maxEntries = 1500) {
 }
 
 /**
+ * 把 file:// / vscode://file/ / cursor://file/ URI 稳健转换为本地文件系统路径：
+ *  - 支持 Codex CLI 在 Linux/macOS 常见的 RFC 8089 带主机名格式：`file://<hostname>/home/...`
+ *  - 支持 `file://localhost/...`、`file:///home/...`、`file:///C:/...`、`file://C:/...`
+ *  - 支持 Windows UNC、中文 percent-encoding、未编码中文/空格、?query 与 #L... 锚点
+ *  - 保留尾部 `:line[:col]` 交由上层 variant 剥离逻辑统一处理
+ */
+function parseFileUriToPath(rawUri) {
+  let uri = String(rawUri || '').trim();
+  if (!uri) return '';
+
+  // 兼容 vscode://file/...、vscode-insiders://file/...、cursor://file/...
+  const editorMatch = uri.match(/^(?:vscode(?:-insiders)?|cursor):\/\/file\/(.*)$/i);
+  if (editorMatch) {
+    let rest = editorMatch[1].split('#')[0].split('?')[0];
+    try {
+      rest = decodeURIComponent(rest);
+    } catch {}
+    if (/^[A-Za-z]:[\\/]/.test(rest)) return rest;
+    return rest.startsWith('/') ? rest : `/${rest}`;
+  }
+
+  if (!/^file:\/\//i.test(uri)) return uri;
+
+  // 先去掉 #hash 和 ?query（保留路径和 :line:col）
+  const clean = uri.split('#')[0].split('?')[0];
+  const rest = clean.replace(/^file:\/\//i, '');
+  let decoded = rest;
+  try {
+    decoded = decodeURIComponent(rest);
+  } catch {}
+
+  // Case 1: file:///C:/... 或 file://C:/...（含 %3A 编码盘符）
+  const winDriveDirect = decoded.match(/^\/?([A-Za-z]:[\\/].*)$/);
+  if (winDriveDirect) {
+    return winDriveDirect[1].replace(/\//g, process.platform === 'win32' ? '\\' : '/');
+  }
+
+  // Case 2: file://<hostname>/C:/... (带主机名的 Windows 路径，避免 Node fileURLToPath 误转成 \\host\C:\...)
+  const winDriveHost = decoded.match(/^[^\\/]+\/([A-Za-z]:[\\/].*)$/);
+  if (winDriveHost) {
+    return winDriveHost[1].replace(/\//g, process.platform === 'win32' ? '\\' : '/');
+  }
+
+  // Case 3: file:///home/... (标准 POSIX 绝对路径，保留单个前导 /)
+  if (decoded.startsWith('/')) {
+    return decoded.replace(/^\/+/, '/');
+  }
+
+  // Case 4: file://<hostname>/home/... 或 file://localhost/home/... (Codex OSC 8 常见格式)
+  const slashIdx = decoded.indexOf('/');
+  if (slashIdx > 0) {
+    const host = decoded.slice(0, slashIdx);
+    const posixPath = decoded.slice(slashIdx);
+    if (
+      process.platform === 'win32' &&
+      host.toLowerCase() !== 'localhost' &&
+      host.toLowerCase() !== String(os.hostname() || '').toLowerCase() &&
+      !/^\/[A-Za-z]:/.test(posixPath)
+    ) {
+      return `\\\\${host}${posixPath.replace(/\//g, '\\')}`;
+    }
+    return posixPath;
+  }
+
+  try {
+    return fileURLToPath(clean);
+  } catch {
+    return decoded;
+  }
+}
+
+/**
  * 解析终端里 Ctrl+Click 的链接或文件路径：
  *  - 支持 http(s):// 外部链接
- *  - 支持 file:// URI（含中文 percent-encoding 与 Windows 盘符）
+ *  - 支持 file:// URI（含 Codex RFC 8089 主机名、中文 percent-encoding 与 Windows 盘符）
+ *  - 支持 vscode://file/ / cursor://file/ URI
  *  - 支持绝对路径（Windows / POSIX / ~）与相对路径（先按会话 cwd 解析，再回退项目根目录）
  *  - 自动剥离常见行号/列号后缀（:42、:42:10、#L42-L50）与外层引号/括号
  */
@@ -184,18 +257,9 @@ function resolveTerminalTarget(rawTarget, { convCwd = '', projectRoot = '' } = {
     return { kind: 'url', target: text };
   }
 
-  // file:// URI 转为本地路径（先去掉 #L... 锚点）
-  if (/^file:\/\//i.test(text)) {
-    const withoutHash = text.split('#')[0];
-    try {
-      text = fileURLToPath(withoutHash);
-    } catch {
-      try {
-        text = decodeURIComponent(withoutHash.replace(/^file:\/\/\//i, ''));
-      } catch {
-        text = withoutHash.replace(/^file:\/\/\//i, '');
-      }
-    }
+  // file:// / vscode://file/ / cursor://file/ URI 转为本地路径
+  if (/^(?:file|vscode(?:-insiders)?|cursor):\/\//i.test(text)) {
+    text = parseFileUriToPath(text);
   }
 
   // 构造候选路径（原样 + 剥离 :line[:col] / #L... 后缀）
@@ -2593,14 +2657,26 @@ async function startServer(options = {}) {
         } else if (remoteMode) {
           // On SSH remote hosts, return workspace-relative path so the local UI opens it
           // directly inside DevAtlas's built-in File Previewer (PDF / MD / HTML / Code).
-          const relPath = path.relative(projectRoot, resolved.target).replace(/\\/g, '/');
+          // 同时兼容 symlink 场景（比较原路径与 realpath）。
+          let relPath = path.relative(projectRoot, resolved.target).replace(/\\/g, '/');
+          if (relPath.startsWith('..') || path.isAbsolute(relPath)) {
+            try {
+              const realRoot = fs.realpathSync(projectRoot);
+              const realTarget = fs.realpathSync(resolved.target);
+              const realRel = path.relative(realRoot, realTarget).replace(/\\/g, '/');
+              if (!realRel.startsWith('..') && !path.isAbsolute(realRel)) {
+                relPath = realRel;
+              }
+            } catch {}
+          }
+          const insideWorkspace = Boolean(relPath) && !relPath.startsWith('..') && !path.isAbsolute(relPath);
           return res.json({
             ok: true,
             kind: resolved.kind,
             target: resolved.target,
             name: resolved.name || resolved.target,
-            openInPreview: !relPath.startsWith('..') && !path.isAbsolute(relPath),
-            relPath: !relPath.startsWith('..') && !path.isAbsolute(relPath) ? relPath : '',
+            openInPreview: insideWorkspace && resolved.kind === 'file',
+            relPath: insideWorkspace ? relPath : '',
           });
         } else if (onOpenPath) {
           await onOpenPath(resolved.target);

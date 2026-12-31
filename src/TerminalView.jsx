@@ -55,8 +55,8 @@ const PATH_SEG_CHAR = '[A-Za-z0-9_.\\-+@\\u4e00-\\u9fff\\u3400-\\u4dbf]';
 const LINE_SUFFIX = '(?::\\d+(?::\\d+)?|#L?\\d+(?:[-–]L?\\d+)?)?';
 const TERMINAL_LINK_RE = new RegExp(
   [
-    // 1. URL (http / https / file)
-    `(?:https?|HTTPS?|file|FILE):\\/\\/[^\\s"'<>\\\`()\\[\\]{}，。；：！？（）【】「」]+`,
+    // 1. URL (http / https / file / vscode / cursor；允许文件名内含成对括号如 fig1-5(5).svg)
+    `(?:https?|HTTPS?|file|FILE|vscode(?:-insiders)?|cursor):\\/\\/[^\\s"'<>\\\`\\[\\]{}，。；：！？（）【】「」]+`,
     // 2. Windows 绝对路径 C:\... 或 C:/...
     `[A-Za-z]:[\\\\/][^\\s"'<>\\\`|*?\\u0000-\\u001f，。；！？（）【】「」]+`,
     // 3. ~/ 或常见 POSIX 绝对路径
@@ -165,11 +165,24 @@ function readWrappedLogicalLine(buffer, lineNumber1Based) {
 
 function formatLinkPreview(target, max = 72) {
   let clean = String(target || '').trim();
-  if (/^file:\/\//i.test(clean)) {
+  if (/^(?:file|vscode(?:-insiders)?|cursor):\/\//i.test(clean)) {
+    const body = clean
+      .replace(/^(?:vscode(?:-insiders)?|cursor):\/\/file\//i, '')
+      .replace(/^file:\/\//i, '');
+    let decoded = body;
     try {
-      clean = decodeURIComponent(clean.replace(/^file:\/\/\//i, ''));
-    } catch {
-      clean = clean.replace(/^file:\/\/\//i, '');
+      decoded = decodeURIComponent(body);
+    } catch {}
+    if (/^\/?[A-Za-z]:[\\/]/.test(decoded)) {
+      clean = decoded.replace(/^\/+/, '');
+    } else if (/^[^\\/]+\/[A-Za-z]:[\\/]/.test(decoded)) {
+      clean = decoded.replace(/^[^\\/]+\//, '');
+    } else if (decoded.startsWith('/')) {
+      clean = decoded.replace(/^\/+/, '/');
+    } else if (decoded.includes('/')) {
+      clean = decoded.slice(decoded.indexOf('/'));
+    } else {
+      clean = decoded;
     }
   }
   if (clean.length <= max) return clean;
